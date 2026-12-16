@@ -1,0 +1,42 @@
+@use './tokens' as *;
+
+/// 移动端竖屏页面容器：铺满视口并避开刘海 / 底部手势区
+@mixin screen-padding($top: $space-xl, $bottom: $space-xl) {
+  padding:
+    calc(#{$safe-top} + #{$top})
+    calc(#{$safe-right} + #{$space-lg})
+    calc(#{$safe-bottom} + #{$bottom})
+    calc(#{$safe-left} + #{$space-lg});
+}
+
+/// 信纸卡面
+@mixin paper-surface {
+  background: linear-gradient(180deg, $color-paper, $color-paper-deep);
+  color: $color-ink;
+  border: 2px solid rgba(255, 255, 255, 0.55);
+  border-radius: $radius-paper;
+  box-shadow: $shadow-paper;
+}
+
+/// 去掉小程序 button 的默认外观
+@mixin button-reset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  line-height: normal;
+  font-family: inherit;
+
+  &::after {
+    border: 0;
+  }
+}
+
+/// 动效降级：系统开启「减少动态效果」时关掉过渡
+@mixin calm-motion {
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+    animation: none;
+  }
+}

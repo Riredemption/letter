@@ -1,0 +1,67 @@
+@use '../../theme/tokens' as *;
+@use '../../theme/mixins' as *;
+
+.intro-page {
+  text-align: center;
+}
+
+.intro-page__seal {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 132px;
+  height: 132px;
+  margin: 0 auto 40px;
+  border: 2px solid rgba(230, 205, 143, 0.35);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(230, 205, 143, 0.12), transparent 70%);
+  color: $color-gold-soft;
+  font-size: 52px;
+}
+
+.intro-page__title {
+  display: block;
+  margin-bottom: 44px;
+  color: #f6efdd;
+  font-size: $font-display;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+}
+
+.intro-page__lines {
+  margin-bottom: 60px;
+}
+
+.intro-page__line {
+  display: block;
+  color: $color-text-dim;
+  font-size: $font-body;
+  line-height: 2;
+  letter-spacing: 0.03em;
+}
+
+.intro-page__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.intro-page__restart {
+  min-height: 92px;
+  font-size: $font-small;
+}
+
+.intro-page__tip {
+  display: block;
+  margin-top: 36px;
+  color: $color-text-faint;
+  font-size: $font-caption;
+  letter-spacing: 0.1em;
+}
+
+.intro-page__loading {
+  display: block;
+  color: $color-text-dim;
+  font-size: $font-body;
+  text-align: center;
+}

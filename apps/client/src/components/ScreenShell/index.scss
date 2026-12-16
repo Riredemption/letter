@@ -1,0 +1,18 @@
+@use '../../theme/tokens' as *;
+@use '../../theme/mixins' as *;
+
+.screen-shell {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 100%;
+  min-height: 100vh;
+
+  @include screen-padding;
+}
+
+.screen-shell__body {
+  width: 100%;
+  max-width: $content-max;
+  margin: 0 auto;
+}

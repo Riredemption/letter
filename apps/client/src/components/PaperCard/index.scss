@@ -1,0 +1,8 @@
+@use '../../theme/tokens' as *;
+@use '../../theme/mixins' as *;
+
+.paper-card {
+  @include paper-surface;
+
+  padding: 44px 40px 40px;
+}

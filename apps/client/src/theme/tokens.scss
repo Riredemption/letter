@@ -1,0 +1,50 @@
+// 设计令牌：数值按 750 设计稿书写（约等于 2 倍 CSS 像素），由 Taro 转换 rpx / rem
+// 颜色：夜空、信纸、金色三类语义色
+$color-night: #0b1026;
+$color-night-mid: #12173a;
+$color-night-soft: #232a5c;
+$color-ink: #2b2440;
+$color-ink-soft: #6b6480;
+$color-paper: #fcf8ef;
+$color-paper-deep: #f2e9d6;
+$color-gold: #c9a227;
+$color-gold-soft: #e6cd8f;
+$color-text: #efe9dc;
+$color-text-dim: rgba(239, 233, 220, 0.66);
+$color-text-faint: rgba(239, 233, 220, 0.38);
+$color-line: rgba(239, 233, 220, 0.24);
+$color-danger: #9a5c5b;
+$color-success: #5f7a45;
+
+// 字号
+$font-display: 60px;
+$font-title: 44px;
+$font-heading: 38px;
+$font-body: 31px;
+$font-button: 32px;
+$font-small: 27px;
+$font-caption: 24px;
+
+// 间距
+$space-xs: 8px;
+$space-sm: 16px;
+$space-md: 24px;
+$space-lg: 36px;
+$space-xl: 56px;
+$space-xxl: 72px;
+
+// 圆角与阴影
+$radius-paper: 40px;
+$radius-cell: 28px;
+$radius-key: 28px;
+$radius-pill: 999px;
+$shadow-paper: 0 36px 80px rgba(4, 7, 22, 0.45);
+
+// 布局
+$content-max: 920px;
+
+// 安全区
+$safe-top: env(safe-area-inset-top, 0px);
+$safe-right: env(safe-area-inset-right, 0px);
+$safe-bottom: env(safe-area-inset-bottom, 0px);
+$safe-left: env(safe-area-inset-left, 0px);

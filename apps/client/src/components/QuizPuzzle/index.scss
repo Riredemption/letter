@@ -1,0 +1,68 @@
+@use '../../theme/tokens' as *;
+@use '../../theme/mixins' as *;
+
+.quiz-puzzle__count {
+  display: block;
+  margin-bottom: 16px;
+  color: rgba(43, 36, 64, 0.4);
+  font-size: $font-caption;
+  letter-spacing: 0.18em;
+}
+
+.quiz-puzzle__question {
+  display: block;
+  color: $color-ink;
+  font-size: $font-body;
+  line-height: 1.8;
+}
+
+.quiz-puzzle__options {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  margin-top: 32px;
+}
+
+.quiz-puzzle__option {
+  @include button-reset;
+
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 104px;
+  padding: 24px 32px;
+  border: 2px solid rgba(43, 36, 64, 0.14);
+  border-radius: $radius-cell;
+  background: rgba(255, 255, 255, 0.62);
+  color: $color-ink;
+  font-size: $font-body;
+  line-height: 1.5;
+  text-align: left;
+  transition: background 0.15s ease, border-color 0.2s ease;
+
+  &.is-wrong {
+    border-color: #d9a3a2;
+    background: #f8e7e5;
+    color: $color-danger;
+  }
+
+  &.is-right {
+    border-color: #a3b784;
+    background: #eff3e6;
+    color: $color-success;
+  }
+}
+
+.quiz-puzzle__option--pressed {
+  background: rgba(43, 36, 64, 0.07);
+}
+
+.quiz-puzzle__message {
+  display: block;
+  min-height: 38px;
+  margin-top: 24px;
+  color: $color-danger;
+  font-size: $font-small;
+  line-height: 1.6;
+  text-align: center;
+}

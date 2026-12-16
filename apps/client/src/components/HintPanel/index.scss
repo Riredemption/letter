@@ -1,0 +1,45 @@
+@use '../../theme/tokens' as *;
+@use '../../theme/mixins' as *;
+
+.hint-panel {
+  margin-top: $space-md;
+  padding-top: $space-md;
+  border-top: 2px dashed rgba(43, 36, 64, 0.16);
+}
+
+.hint-panel__row {
+  display: flex;
+  align-items: center;
+}
+
+.hint-panel__action {
+  @include button-reset;
+
+  color: #8a6f2e;
+  font-size: $font-small;
+  text-decoration: underline;
+  text-underline-offset: 6px;
+}
+
+.hint-panel__action--pressed {
+  opacity: 0.6;
+}
+
+.hint-panel__empty {
+  color: $color-ink-soft;
+  font-size: $font-small;
+  line-height: 1.7;
+}
+
+.hint-panel__list {
+  display: flex;
+  flex-direction: column;
+  gap: $space-xs;
+  margin-top: 12px;
+}
+
+.hint-panel__text {
+  color: $color-ink-soft;
+  font-size: $font-small;
+  line-height: 1.7;
+}

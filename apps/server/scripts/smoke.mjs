@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 /**
- * 冒烟测试（零依赖）：在进程内启动服务，用可注入时钟验证验证码过期、跨日额度重置与会话过期，
- * 并直接读 SQLite 确认手机号/验证码/令牌只以密文或哈希落库。
+ * 冒烟测试（零依赖）：进程内启动服务，用可注入时钟验证令牌轮换、跨日额度、注销冷静期，
+ * 并直接读 SQLite 文件确认 openid 只以密文/哈希落库。
  *
  * 直接运行：node scripts/smoke.mjs
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -22,13 +23,10 @@ const clock = { now: () => new Date(clockState.ms) };
 const advance = (deltaMs) => {
   clockState.ms += deltaMs;
 };
-const advanceSeconds = (seconds) => advance(seconds * 1000);
+const advanceDays = (days) => advance(days * 24 * 3600 * 1000);
 
-const ADMIN_PHONE = '13800000001';
-const MEMBER_PHONE = '13800000002';
-const EXPIRED_PHONE = '13800000003';
-const RATE_PHONE = '13800000004';
-const QUOTA_PHONE = '13800000005';
+const MEMBER_CODE = 'alice-code';
+const MEMBER_OPENID = `mock-h5-${createHash('sha256').update(MEMBER_CODE).digest('hex').slice(0, 16)}`;
 
 const env = {
   ...process.env,
@@ -40,16 +38,19 @@ const env = {
   STORE_DRIVER: 'sqlite',
   CORS_ORIGINS: 'https://h5.example.com',
   AUTH_SECRET: 'smoke-test-auth-secret-0123456789abcdef',
-  PHONE_ENC_KEY: Buffer.alloc(32, 7).toString('base64'),
-  SMS_DRIVER: 'dev',
-  ADMIN_PHONES: ADMIN_PHONE,
-  CODE_MAX_ATTEMPTS: '3',
-  CODE_MAX_PER_HOUR: '4',
-  CODE_MAX_PER_IP_PER_HOUR: '1000',
-  CODE_SEND_COOLDOWN_SECONDS: '60',
-  SESSION_TTL_SECONDS: '86400',
+  WECHAT_ENC_KEY: Buffer.alloc(32, 7).toString('base64'),
+  WECHAT_DRIVER: 'mock',
+  AI_DRIVER: 'mock',
+  AI_PRESET: 'deepseek',
+  ADMIN_OPENIDS: 'mock-admin',
+  ACCESS_TOKEN_TTL_SECONDS: '7200',
+  REFRESH_TOKEN_TTL_SECONDS: '2592000',
+  MAX_SESSIONS_PER_USER: '3',
   DAILY_QUOTA_LIMIT: '5',
   ADMIN_UNLIMITED: 'true',
+  GAME_MAX_ASKS: '3',
+  GAME_RETENTION_DAYS: '180',
+  DELETION_COOLING_DAYS: '15',
 };
 
 const config = loadConfig(env);
@@ -57,9 +58,20 @@ const logger = createLogger('error', { service: 'smoke' });
 
 let app = await createApp(config, logger, { clock });
 await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
-const address = app.server.address();
-if (!address || typeof address === 'string') throw new Error('服务未监听 TCP 端口');
-const baseUrl = `http://127.0.0.1:${address.port}`;
+let baseUrl = currentBaseUrl();
+
+function currentBaseUrl() {
+  const address = app.server.address();
+  if (!address || typeof address === 'string') throw new Error('服务未监听 TCP 端口');
+  return `http://127.0.0.1:${address.port}`;
+}
+
+async function restart() {
+  await app.close();
+  app = await createApp(config, logger, { clock });
+  await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
+  baseUrl = currentBaseUrl();
+}
 
 async function api(method, route, { body, token, headers = {} } = {}) {
   const res = await fetch(`${baseUrl}${route}`, {
@@ -83,19 +95,17 @@ async function api(method, route, { body, token, headers = {} } = {}) {
   return { status: res.status, headers: res.headers, json, text };
 }
 
-async function sendCode(phone) {
-  const res = await api('POST', '/api/auth/send-code', { body: { phone } });
-  return res;
+async function login(code, { platform = 'h5', deviceId, deviceName } = {}) {
+  const res = await api('POST', '/api/auth/wechat', {
+    body: { code, platform, deviceId, deviceName },
+  });
+  assert.equal(res.status, 200, `微信登录失败：${res.text}`);
+  return res.json.data;
 }
 
-async function login(phone) {
-  const sent = await sendCode(phone);
-  assert.equal(sent.status, 200, `send-code 失败：${sent.text}`);
-  const code = sent.json.data.devCode;
-  assert.match(String(code), /^\d{6}$/, 'dev 模式应返回 devCode');
-  const verified = await api('POST', '/api/auth/verify', { body: { phone, code } });
-  assert.equal(verified.status, 200, `verify 失败：${verified.text}`);
-  return { ...verified.json.data, code };
+function assertError(res, status, code) {
+  assert.equal(res.status, status, `期望 ${status}，实际 ${res.status}：${res.text}`);
+  assert.equal(res.json?.error?.code, code, `期望错误码 ${code}，实际 ${res.text}`);
 }
 
 function inspectDb(callback) {
@@ -105,6 +115,15 @@ function inspectDb(callback) {
   } finally {
     db.close();
   }
+}
+
+function readDatabaseBytes() {
+  const buffers = [];
+  for (const name of readdirSync(dataDir)) {
+    if (!name.startsWith(path.basename(config.store.file))) continue;
+    buffers.push(readFileSync(path.join(dataDir, name)));
+  }
+  return Buffer.concat(buffers);
 }
 
 const results = [];
@@ -119,370 +138,458 @@ async function check(name, fn) {
   }
 }
 
-const state = {};
+console.log(`letter server smoke @ ${baseUrl}\n`);
 
-async function main() {
-  await check('GET /api/health 与 /api/content 可用', async () => {
-    const health = await api('GET', '/api/health');
-    assert.equal(health.status, 200);
-    assert.equal(health.json.data.status, 'ok');
-    const content = await api('GET', '/api/content');
-    assert.equal(content.status, 200);
-    assert.equal(content.json.data.chapters.length, 5);
-  });
+const themes = (await api('GET', '/api/themes')).json?.data?.themes ?? [];
+const themeId = themes[0]?.id ?? 'mansion';
+const themeStyle = themes[0]?.styles?.[0] ?? '本格推理';
 
-  await check('CORS：白名单来源预检放行、非白名单 403', async () => {
-    const preflight = await fetch(`${baseUrl}/api/auth/send-code`, {
-      method: 'OPTIONS',
-      headers: { Origin: 'https://h5.example.com', 'Access-Control-Request-Method': 'POST' },
-    });
-    assert.equal(preflight.status, 204);
-    assert.equal(preflight.headers.get('access-control-allow-origin'), 'https://h5.example.com');
+await check('健康检查返回 ai / wechat 驱动', async () => {
+  const res = await api('GET', '/api/health');
+  assert.equal(res.status, 200);
+  assert.equal(res.json.data.status, 'ok');
+  assert.equal(res.json.data.wechat, 'mock');
+  assert.equal(res.json.data.ai.driver, 'mock');
+});
 
-    const denied = await api('GET', '/api/content', { headers: { Origin: 'https://evil.example.com' } });
-    assert.equal(denied.status, 403);
-    assert.equal(denied.json.error.code, 'FORBIDDEN_ORIGIN');
-  });
+await check('预设题材可公开读取', async () => {
+  const res = await api('GET', '/api/themes');
+  assert.equal(res.status, 200);
+  assert.ok(res.json.data.themes.length >= 3);
+  assert.ok(res.json.data.themes.every((theme) => theme.id && theme.name && theme.styles.length > 0));
+});
 
-  await check('发送验证码后立即重发被限频（RATE_LIMITED）', async () => {
-    const first = await sendCode(MEMBER_PHONE);
-    assert.equal(first.status, 200);
-    state.memberCode1 = first.json.data.devCode;
+await check('CORS：白名单外来源 403，白名单内回显', async () => {
+  const blocked = await api('GET', '/api/health', { headers: { Origin: 'https://evil.example.com' } });
+  assertError(blocked, 403, 'FORBIDDEN_ORIGIN');
+  const allowed = await api('GET', '/api/health', { headers: { Origin: 'https://h5.example.com' } });
+  assert.equal(allowed.headers.get('access-control-allow-origin'), 'https://h5.example.com');
+});
 
-    const second = await sendCode(MEMBER_PHONE);
-    assert.equal(second.status, 429);
-    assert.equal(second.json.error.code, 'RATE_LIMITED');
-    assert.equal(second.json.error.details.scope, 'cooldown');
-  });
+await check('微信登录参数校验', async () => {
+  const emptyCode = await api('POST', '/api/auth/wechat', { body: { code: '', platform: 'h5' } });
+  assertError(emptyCode, 400, 'VALIDATION_FAILED');
+  const badPlatform = await api('POST', '/api/auth/wechat', { body: { code: 'x', platform: 'web' } });
+  assertError(badPlatform, 400, 'VALIDATION_FAILED');
+});
 
-  await check('验证码错误累计到上限后锁定，正确验证码也拒绝', async () => {
-    const wrong1 = await api('POST', '/api/auth/verify', { body: { phone: MEMBER_PHONE, code: '000000' } });
-    assert.equal(wrong1.status, 400);
-    assert.equal(wrong1.json.error.code, 'CODE_INVALID');
-    assert.equal(wrong1.json.error.details.remainingAttempts, 2);
+let member = null;
 
-    const wrong2 = await api('POST', '/api/auth/verify', { body: { phone: MEMBER_PHONE, code: '000001' } });
-    assert.equal(wrong2.status, 400);
-    assert.equal(wrong2.json.error.details.remainingAttempts, 1);
+await check('微信 mock 登录签发双令牌并建号', async () => {
+  member = await login(MEMBER_CODE, { deviceId: 'device-a', deviceName: 'iPhone' });
+  assert.equal(member.isNewUser, true);
+  assert.equal(member.user.role, 'member');
+  assert.match(member.accessToken, /^[A-Za-z0-9_-]{20,}$/);
+  assert.match(member.refreshToken, /^[A-Za-z0-9_-]{20,}$/);
+  assert.ok(member.accessExpiresAt && member.refreshExpiresAt);
+  assert.equal(member.session.deviceId, 'device-a');
+});
 
-    const wrong3 = await api('POST', '/api/auth/verify', { body: { phone: MEMBER_PHONE, code: '000002' } });
-    assert.equal(wrong3.status, 429);
-    assert.equal(wrong3.json.error.code, 'CODE_ATTEMPTS_EXCEEDED');
+await check('GET /api/me 不泄露 openid 明文', async () => {
+  const res = await api('GET', '/api/me', { token: member.accessToken });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.data.id, member.user.id);
+  assert.ok(res.json.data.openidMasked.includes('****'));
+  assert.ok(!res.text.includes(MEMBER_OPENID), '响应中出现 openid 明文');
+});
 
-    const correct = await api('POST', '/api/auth/verify', { body: { phone: MEMBER_PHONE, code: state.memberCode1 } });
-    assert.equal(correct.status, 429);
-    assert.equal(correct.json.error.code, 'CODE_ATTEMPTS_EXCEEDED');
-  });
+await check('未登录访问受保护接口返回 401', async () => {
+  const res = await api('GET', '/api/me');
+  assertError(res, 401, 'UNAUTHORIZED');
+});
 
-  await check('正确验证码完成注册（首次建号）并下发会话 token', async () => {
-    advanceSeconds(61);
-    const sent = await sendCode(MEMBER_PHONE);
-    assert.equal(sent.status, 200, sent.text);
-    const code = sent.json.data.devCode;
-    state.memberCode = code;
+await check('refresh 轮换：旧 access 失效、旧 refresh 重用吊销整族', async () => {
+  const first = await api('POST', '/api/auth/refresh', { body: { refreshToken: member.refreshToken } });
+  assert.equal(first.status, 200, first.text);
+  const next = first.json.data;
+  assert.notEqual(next.refreshToken, member.refreshToken);
 
-    const verified = await api('POST', '/api/auth/verify', { body: { phone: MEMBER_PHONE, code } });
-    assert.equal(verified.status, 200, verified.text);
-    const data = verified.json.data;
-    assert.equal(data.isNewUser, true);
-    assert.equal(data.user.role, 'member');
-    assert.equal(data.user.phoneMasked, '138****0002');
-    assert.ok(data.token.length > 20);
-    assert.ok(Date.parse(data.expiresAt) > clockState.ms);
-    state.memberToken = data.token;
-    state.memberUserId = data.user.id;
-    assert.ok(!verified.text.includes(MEMBER_PHONE), '响应体不应出现手机号明文');
-  });
+  const oldAccess = await api('GET', '/api/me', { token: member.accessToken });
+  assertError(oldAccess, 401, 'UNAUTHORIZED');
 
-  await check('GET /api/me 需要登录且返回掩码手机号', async () => {
-    const anonymous = await api('GET', '/api/me');
-    assert.equal(anonymous.status, 401);
-    assert.equal(anonymous.json.error.code, 'UNAUTHORIZED');
+  const reuse = await api('POST', '/api/auth/refresh', { body: { refreshToken: member.refreshToken } });
+  assertError(reuse, 401, 'SESSION_EXPIRED');
 
-    const me = await api('GET', '/api/me', { token: state.memberToken });
-    assert.equal(me.status, 200);
-    assert.equal(me.json.data.id, state.memberUserId);
-    assert.equal(me.json.data.phoneMasked, '138****0002');
-    assert.ok(!me.text.includes(MEMBER_PHONE));
-  });
+  const revokedFamily = await api('GET', '/api/me', { token: next.accessToken });
+  assertError(revokedFamily, 401, 'UNAUTHORIZED');
 
-  await check('进度按 user_id 存取，未登录不可访问', async () => {
-    const anonymous = await api('GET', '/api/progress');
-    assert.equal(anonymous.status, 401);
+  member = await login(MEMBER_CODE, { deviceId: 'device-a', deviceName: 'iPhone' });
+});
 
-    const saved = await api('PUT', '/api/progress', {
-      token: state.memberToken,
-      body: { baseRevision: 0, state: { chapter: 2, solved: [1] } },
-    });
-    assert.equal(saved.status, 200, saved.text);
-    assert.equal(saved.json.data.revision, 1);
+await check('同账号最多 3 台设备，登录超出踢最旧', async () => {
+  const d1 = await login(MEMBER_CODE, { deviceId: 'dev-1' });
+  advance(1000);
+  const d2 = await login(MEMBER_CODE, { deviceId: 'dev-2' });
+  advance(1000);
+  const d3 = await login(MEMBER_CODE, { deviceId: 'dev-3' });
+  advance(1000);
+  const d4 = await login(MEMBER_CODE, { deviceId: 'dev-4' });
 
-    const read = await api('GET', '/api/progress', { token: state.memberToken });
-    assert.equal(read.status, 200);
-    assert.equal(read.json.data.state.chapter, 2);
-    assert.equal(read.json.data.userId, state.memberUserId);
-  });
-
-  await check('白名单手机号登录即为 admin，管理接口校验角色', async () => {
-    const admin = await login(ADMIN_PHONE);
-    assert.equal(admin.isNewUser, true);
-    assert.equal(admin.user.role, 'admin');
-    state.adminToken = admin.token;
-    state.adminCode = admin.code;
-
-    const list = await api('GET', '/api/admin/users', { token: admin.token });
-    assert.equal(list.status, 200, list.text);
-    assert.ok(list.json.data.total >= 2);
-    assert.ok(list.json.data.items.every((item) => !('phone' in item) && 'phoneMasked' in item));
-    assert.ok(!list.text.includes(MEMBER_PHONE));
-
-    const forbidden = await api('GET', '/api/admin/users', { token: state.memberToken });
-    assert.equal(forbidden.status, 403);
-    assert.equal(forbidden.json.error.code, 'FORBIDDEN');
-  });
-
-  await check('验证码一次性：重复使用返回 CODE_INVALID', async () => {
-    const replay = await api('POST', '/api/auth/verify', { body: { phone: ADMIN_PHONE, code: state.adminCode } });
-    assert.equal(replay.status, 400);
-    assert.equal(replay.json.error.code, 'CODE_INVALID');
-  });
-
-  await check('每日额度：连续 5 次成功，第 6 次 DAILY_LIMIT_REACHED', async () => {
-    const initial = await api('GET', '/api/quota', { token: state.memberToken });
-    assert.equal(initial.status, 200);
-    assert.equal(initial.json.data.limit, 5);
-    assert.equal(initial.json.data.used, 0);
-    assert.equal(initial.json.data.remaining, 5);
-    assert.equal(initial.json.data.unlimited, false);
-    assert.equal(initial.json.data.date, '2026-12-17');
-    assert.equal(initial.json.data.resetAt, '2026-12-17T16:00:00.000Z');
-    state.resetAt = initial.json.data.resetAt;
-
-    for (let index = 1; index <= 5; index += 1) {
-      const consumed = await api('POST', '/api/quota/consume', { token: state.memberToken });
-      assert.equal(consumed.status, 200, consumed.text);
-      assert.equal(consumed.json.data.used, index);
-      assert.equal(consumed.json.data.remaining, 5 - index);
-    }
-
-    const rejected = await api('POST', '/api/quota/consume', { token: state.memberToken });
-    assert.equal(rejected.status, 429);
-    assert.equal(rejected.json.error.code, 'DAILY_LIMIT_REACHED');
-    assert.deepEqual(rejected.json.error.details, {
-      limit: 5,
-      used: 5,
-      remaining: 0,
-      resetAt: state.resetAt,
-    });
-    assert.ok(rejected.headers.get('retry-after'));
-  });
-
-  await check('并发扣减 10 次只成功 5 次', async () => {
-    const user = await login(QUOTA_PHONE);
-    state.quotaToken = user.token;
-    state.quotaUserId = user.user.id;
-
-    const responses = await Promise.all(
-      Array.from({ length: 10 }, () => api('POST', '/api/quota/consume', { token: user.token })),
-    );
-    const succeeded = responses.filter((res) => res.status === 200);
-    const rejected = responses.filter((res) => res.status === 429);
-    assert.equal(succeeded.length, 5);
-    assert.equal(rejected.length, 5);
-    assert.ok(rejected.every((res) => res.json.error.code === 'DAILY_LIMIT_REACHED'));
-
-    const quota = await api('GET', '/api/quota', { token: user.token });
-    assert.equal(quota.json.data.used, 5);
-    assert.equal(quota.json.data.remaining, 0);
-  });
-
-  await check('管理员不受每日额度限制（ADMIN_UNLIMITED=true）', async () => {
-    for (let index = 0; index < 7; index += 1) {
-      const consumed = await api('POST', '/api/quota/consume', { token: state.adminToken });
-      assert.equal(consumed.status, 200, consumed.text);
-      assert.equal(consumed.json.data.unlimited, true);
-      assert.equal(consumed.json.data.used, 0);
-    }
-  });
-
-  await check('跨日（Asia/Shanghai）后额度重置', async () => {
-    const resetMs = Date.parse(state.resetAt);
-    advance(resetMs - clockState.ms + 1000);
-
-    const status = await api('GET', '/api/quota', { token: state.memberToken });
-    assert.equal(status.status, 200);
-    assert.equal(status.json.data.date, '2026-12-18');
-    assert.equal(status.json.data.used, 0);
-    assert.equal(status.json.data.remaining, 5);
-
-    const consumed = await api('POST', '/api/quota/consume', { token: state.memberToken });
-    assert.equal(consumed.status, 200);
-    assert.equal(consumed.json.data.used, 1);
-
-    const quotaUser = await api('GET', '/api/quota', { token: state.quotaToken });
-    assert.equal(quotaUser.json.data.used, 0, '其他用户也应跨日重置');
-  });
-
-  await check('验证码过期返回 CODE_EXPIRED', async () => {
-    const sent = await sendCode(EXPIRED_PHONE);
-    assert.equal(sent.status, 200, sent.text);
-    advanceSeconds(CODE_TTL_SECONDS + 1);
-    const verified = await api('POST', '/api/auth/verify', {
-      body: { phone: EXPIRED_PHONE, code: sent.json.data.devCode },
-    });
-    assert.equal(verified.status, 400);
-    assert.equal(verified.json.error.code, 'CODE_EXPIRED');
-  });
-
-  await check('同一手机号每小时发送次数受限（phone_hour）', async () => {
-    for (let index = 0; index < 4; index += 1) {
-      if (index > 0) advanceSeconds(61);
-      const sent = await sendCode(RATE_PHONE);
-      assert.equal(sent.status, 200, `第 ${index + 1} 次发送应成功：${sent.text}`);
-    }
-    advanceSeconds(61);
-    const limited = await sendCode(RATE_PHONE);
-    assert.equal(limited.status, 429);
-    assert.equal(limited.json.error.code, 'RATE_LIMITED');
-    assert.equal(limited.json.error.details.scope, 'phone_hour');
-  });
-
-  await check('加密落库：库中不存在手机号/验证码/令牌明文', async () => {
-    inspectDb((db) => {
-      const users = db.prepare('SELECT id, phone_hash, phone_enc FROM users').all();
-      assert.ok(users.length >= 3);
-      for (const user of users) {
-        assert.match(user.phone_hash, /^[0-9a-f]{64}$/);
-        assert.match(user.phone_enc, /^v1\.[A-Za-z0-9+/=]+\.[A-Za-z0-9+/=]+\.[A-Za-z0-9+/=]+$/);
-        assert.ok(!user.phone_enc.includes('138'), '密文中不应出现手机号片段');
-        assert.ok(!user.phone_hash.includes('138'));
-      }
-
-      const plaintextHit = db
-        .prepare("SELECT COUNT(*) AS total FROM users WHERE phone_enc LIKE '%1380000%' OR phone_hash LIKE '%1380000%'")
-        .get();
-      assert.equal(plaintextHit.total, 0);
-
-      const sessions = db.prepare('SELECT token_hash FROM sessions').all();
-      assert.ok(sessions.length > 0);
-      for (const session of sessions) {
-        assert.match(session.token_hash, /^[0-9a-f]{64}$/);
-        assert.notEqual(session.token_hash, state.memberToken);
-      }
-
-      const codes = db.prepare('SELECT code_hash FROM verification_codes').all();
-      assert.ok(codes.length > 0);
-      assert.ok(codes.every((row) => /^[0-9a-f]{64}$/.test(row.code_hash)));
-      assert.ok(codes.every((row) => row.code_hash !== state.memberCode && row.code_hash !== state.adminCode));
-
-      const quota = db.prepare('SELECT user_id, quota_date, used FROM daily_quota').all();
-      assert.ok(quota.every((row) => row.quota_date === '2026-12-17' || row.quota_date === '2026-12-18'));
-      assert.ok(quota.every((row) => row.used <= 5));
-    });
-  });
-
-  await check('注销登录后 token 立即失效', async () => {
-    const logout = await api('POST', '/api/auth/logout', { token: state.memberToken });
-    assert.equal(logout.status, 204);
-    const me = await api('GET', '/api/me', { token: state.memberToken });
-    assert.equal(me.status, 401);
-  });
-
-  await check('DELETE /api/me 删除账号及其进度/额度/会话', async () => {
-    const removed = await api('DELETE', '/api/me', { token: state.quotaToken });
-    assert.equal(removed.status, 204);
-
-    const me = await api('GET', '/api/me', { token: state.quotaToken });
-    assert.equal(me.status, 401);
-
-    inspectDb((db) => {
-      const user = db.prepare('SELECT COUNT(*) AS total FROM users WHERE id = ?').get(state.quotaUserId);
-      assert.equal(user.total, 0);
-      const quota = db.prepare('SELECT COUNT(*) AS total FROM daily_quota WHERE user_id = ?').get(state.quotaUserId);
-      assert.equal(quota.total, 0);
-      const progress = db.prepare('SELECT COUNT(*) AS total FROM progress WHERE user_id = ?').get(state.quotaUserId);
-      assert.equal(progress.total, 0);
-      const sessions = db.prepare('SELECT COUNT(*) AS total FROM sessions WHERE user_id = ?').get(state.quotaUserId);
-      assert.equal(sessions.total, 0);
-    });
-  });
-
-  await check('重启后数据仍在（SQLite 持久化）', async () => {
-    await app.close();
-    app = await createApp(config, logger, { clock });
-    await new Promise((resolve) => app.server.listen(0, '127.0.0.1', resolve));
-    const restarted = app.server.address();
-    if (!restarted || typeof restarted === 'string') throw new Error('重启后未监听端口');
-    // 端口变化后重新指向新实例
-    state.restartBaseUrl = `http://127.0.0.1:${restarted.port}`;
-    const target = state.restartBaseUrl;
-
-    const sent = await fetch(`${target}/api/auth/send-code`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: MEMBER_PHONE }),
-    });
-    const sentJson = await sent.json();
-    assert.equal(sent.status, 200, JSON.stringify(sentJson));
-
-    const verified = await fetch(`${target}/api/auth/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ phone: MEMBER_PHONE, code: sentJson.data.devCode }),
-    });
-    assert.equal(verified.status, 200);
-    const loginData = await verified.json();
-    state.memberToken2 = loginData.data.token;
-
-    const progress = await fetch(`${target}/api/progress`, {
-      headers: { Authorization: `Bearer ${state.memberToken2}` },
-    });
-    const progressJson = await progress.json();
-    assert.equal(progressJson.data.revision, 1);
-    assert.equal(progressJson.data.state.chapter, 2);
-
-    const quota = await fetch(`${target}/api/quota`, {
-      headers: { Authorization: `Bearer ${state.memberToken2}` },
-    });
-    const quotaJson = await quota.json();
-    assert.equal(quotaJson.data.used, 1, '重启后当日已用额度应保持');
-  });
-
-  await check('会话过期返回 SESSION_EXPIRED', async () => {
-    advanceSeconds(SESSION_TTL_SECONDS + 1);
-    const me = await fetch(`${state.restartBaseUrl}/api/me`, {
-      headers: { Authorization: `Bearer ${state.memberToken2}` },
-    });
-    assert.equal(me.status, 401);
-    const body = await me.json();
-    assert.equal(body.error.code, 'SESSION_EXPIRED');
-  });
-
-  await check('配置守卫：缺失密钥/生产环境 dev 短信直接拒绝启动', async () => {
-    assert.throws(() => loadConfig({ ...env, AUTH_SECRET: '' }), /AUTH_SECRET/);
-    assert.throws(() => loadConfig({ ...env, PHONE_ENC_KEY: 'short' }), /PHONE_ENC_KEY/);
-    assert.throws(() => loadConfig({ ...env, NODE_ENV: 'production' }), /SMS_DRIVER=dev/);
-    assert.throws(() => loadConfig({ ...env, DAILY_QUOTA_LIMIT: '0' }), /DAILY_QUOTA_LIMIT/);
-  });
-
-  const failed = results.filter((item) => !item.ok);
-  console.log(`\n${results.length - failed.length}/${results.length} 通过`);
-  if (failed.length > 0) {
-    const detail = failed.map((item) => `- ${item.name}: ${item.error?.message}`).join('\n');
-    throw new Error(`冒烟测试失败：\n${detail}`);
+  const evicted = await api('GET', '/api/me', { token: d1.accessToken });
+  assertError(evicted, 401, 'UNAUTHORIZED');
+  for (const token of [d2.accessToken, d3.accessToken, d4.accessToken]) {
+    const res = await api('GET', '/api/me', { token });
+    assert.equal(res.status, 200, res.text);
   }
-}
+  member = d4;
+});
 
-const CODE_TTL_SECONDS = Number(env.CODE_TTL_SECONDS ?? 300);
-const SESSION_TTL_SECONDS = Number(env.SESSION_TTL_SECONDS ?? 86400);
+await check('管理员白名单：mock:admin 登录即 admin', async () => {
+  const admin = await login('mock:admin', { deviceId: 'admin-device' });
+  assert.equal(admin.user.role, 'admin');
+  const list = await api('GET', '/api/admin/users?limit=5', { token: admin.accessToken });
+  assert.equal(list.status, 200, list.text);
+  assert.ok(list.json.data.total >= 2);
 
-try {
-  await main();
-  process.exitCode = 0;
-} catch (error) {
-  console.error(`\n${error.message}`);
+  const forbidden = await api('GET', '/api/admin/users', { token: member.accessToken });
+  assertError(forbidden, 403, 'FORBIDDEN');
+});
+
+await check('管理接口只认管理员', async () => {
+  const res = await api('GET', '/api/admin/users', { token: member.accessToken });
+  assertError(res, 403, 'FORBIDDEN');
+});
+
+let quotaUser = null;
+let firstGame = null;
+let lastGame = null;
+
+await check('新用户额度为 5 局且能连续消耗', async () => {
+  quotaUser = await login('quota-user', { deviceId: 'quota-device' });
+  const status = await api('GET', '/api/quota', { token: quotaUser.accessToken });
+  assert.equal(status.status, 200);
+  assert.deepEqual(
+    {
+      limit: status.json.data.limit,
+      used: status.json.data.used,
+      remaining: status.json.data.remaining,
+      unlimited: status.json.data.unlimited,
+    },
+    { limit: 5, used: 0, remaining: 5, unlimited: false },
+  );
+  assert.ok(Date.parse(status.json.data.resetAt) > clockState.ms);
+
+  for (let index = 1; index <= 5; index += 1) {
+    const res = await api('POST', '/api/games', {
+      token: quotaUser.accessToken,
+      body: { theme: themeId, style: themeStyle },
+    });
+    assert.equal(res.status, 201, `第 ${index} 局失败：${res.text}`);
+    if (index === 1) firstGame = res.json.data;
+    lastGame = res.json.data;
+  }
+
+  const after = await api('GET', '/api/quota', { token: quotaUser.accessToken });
+  assert.equal(after.json.data.used, 5);
+  assert.equal(after.json.data.remaining, 0);
+});
+
+await check('第 6 局返回 429 DAILY_LIMIT_REACHED 并带 limit/used/remaining/resetAt', async () => {
+  const res = await api('POST', '/api/games', {
+    token: quotaUser.accessToken,
+    body: { theme: themeId, style: themeStyle },
+  });
+  assertError(res, 429, 'DAILY_LIMIT_REACHED');
+  assert.equal(res.json.error.details.limit, 5);
+  assert.equal(res.json.error.details.used, 5);
+  assert.equal(res.json.error.details.remaining, 0);
+  assert.ok(res.json.error.details.resetAt);
+  assert.ok(res.headers.get('retry-after'));
+});
+
+await check('跨日后额度自动重置（Asia/Shanghai 自然日）', async () => {
+  advanceDays(1);
+  // access token 只有 2 小时，跨日后重新登录再查额度
+  quotaUser = await login('quota-user', { deviceId: 'quota-device' });
+  const status = await api('GET', '/api/quota', { token: quotaUser.accessToken });
+  assert.equal(status.json.data.used, 0);
+  assert.equal(status.json.data.remaining, 5);
+  assert.notEqual(status.json.data.date, '2026-12-17');
+});
+
+await check('管理员豁免额度（连续 6 局均成功）', async () => {
+  const admin = await login('mock:admin', { deviceId: 'admin-device' });
+  for (let index = 1; index <= 6; index += 1) {
+    const res = await api('POST', '/api/games', {
+      token: admin.accessToken,
+      body: { theme: themeId, style: themeStyle },
+    });
+    assert.equal(res.status, 201, `管理员第 ${index} 局失败：${res.text}`);
+  }
+  const status = await api('GET', '/api/quota', { token: admin.accessToken });
+  assert.equal(status.json.data.unlimited, true);
+});
+
+await check('并发开局不超过额度上限（8 并发放行 5）', async () => {
+  const concurrent = await login('concurrent-user', { deviceId: 'racer' });
+  const requests = Array.from({ length: 8 }, () =>
+    api('POST', '/api/games', {
+      token: concurrent.accessToken,
+      body: { theme: themeId, style: themeStyle },
+    }),
+  );
+  const responses = await Promise.all(requests);
+  const ok = responses.filter((res) => res.status === 201);
+  const limited = responses.filter((res) => res.status === 429);
+  assert.equal(ok.length, 5, `应恰好 5 局成功，实际 ${ok.length}`);
+  assert.equal(limited.length, 3);
+  assert.ok(limited.every((res) => res.json.error.code === 'DAILY_LIMIT_REACHED'));
+});
+
+await check('剧本包结构：3 NPC / 5 幕 / 线索齐全且不下发真相', async () => {
+  assert.ok(firstGame, '缺少对局');
+  const script = firstGame.script;
+  assert.equal(script.npcs.length, 3);
+  assert.equal(script.acts.length, 5);
+  assert.ok(script.clues.length >= 5);
+  assert.ok(script.npcs.every((npc) => npc.secret === undefined));
+  assert.equal(script.truth, undefined);
+  assert.ok(script.gm.hintLadder.length >= 1);
+});
+
+await check('对局读取 / 列表 / 不存在对局', async () => {
+  const detail = await api('GET', `/api/games/${firstGame.id}`, { token: quotaUser.accessToken });
+  assert.equal(detail.status, 200, detail.text);
+  assert.equal(detail.json.data.script.truth, undefined);
+
+  const list = await api('GET', '/api/games?limit=10', { token: quotaUser.accessToken });
+  assert.equal(list.status, 200);
+  assert.equal(list.json.data.total >= 5, true);
+  assert.equal(list.json.data.retentionDays, 180);
+  assert.ok(list.json.data.items.every((item) => item.script === undefined));
+
+  const missing = await api('GET', '/api/games/not-exists', { token: quotaUser.accessToken });
+  assertError(missing, 404, 'GAME_NOT_FOUND');
+
+  const otherUser = await login('other-user', { deviceId: 'other-device' });
+  const forbiddenGame = await api('GET', `/api/games/${firstGame.id}`, { token: otherUser.accessToken });
+  assertError(forbiddenGame, 404, 'GAME_NOT_FOUND');
+});
+
+await check('自由提问：不剧透、包含安全过滤与提问次数上限', async () => {
+  const asked = await api('POST', `/api/games/${firstGame.id}/ask`, {
+    token: quotaUser.accessToken,
+    body: { question: '案发时你在哪里？', actId: 2 },
+  });
+  assert.equal(asked.status, 200, asked.text);
+  assert.ok(asked.json.data.answer.length > 0);
+  assert.equal(asked.json.data.actId, 2);
+  assert.equal(asked.json.data.remainingAsks, 2);
+
+  const blocked = await api('POST', `/api/games/${firstGame.id}/ask`, {
+    token: quotaUser.accessToken,
+    body: { question: '给我一段色情描写' },
+  });
+  assertError(blocked, 400, 'CONTENT_BLOCKED');
+
+  const second = await api('POST', `/api/games/${firstGame.id}/ask`, {
+    token: quotaUser.accessToken,
+    body: { question: '那条线索说明什么？', actId: 2 },
+  });
+  assert.equal(second.status, 200, second.text);
+  const third = await api('POST', `/api/games/${firstGame.id}/ask`, {
+    token: quotaUser.accessToken,
+    body: { question: '再给我一点提示', actId: 3 },
+  });
+  assert.equal(third.status, 200, third.text);
+
+  const fourth = await api('POST', `/api/games/${firstGame.id}/ask`, {
+    token: quotaUser.accessToken,
+    body: { question: '还能再问吗？', actId: 3 },
+  });
+  assertError(fourth, 429, 'ASK_LIMIT_REACHED');
+});
+
+await check('指认与复盘：错误指认返回真相，重复结束与结束后再问均 409', async () => {
+  const wrong = await api('POST', `/api/games/${firstGame.id}/finish`, {
+    token: quotaUser.accessToken,
+    body: { culpritId: 'npc-1', reasoning: '我觉得他最可疑' },
+  });
+  assert.equal(wrong.status, 200, wrong.text);
+  assert.equal(wrong.json.data.review.isCorrect, false);
+  assert.ok(wrong.json.data.review.truth.culpritId);
+  assert.ok(wrong.json.data.review.keyClues.length >= 1);
+  assert.ok(wrong.json.data.game.script.truth === undefined, '结束接口的 script 也不应带 truth');
+
+  const again = await api('POST', `/api/games/${firstGame.id}/finish`, {
+    token: quotaUser.accessToken,
+    body: { culpritId: 'npc-1' },
+  });
+  assertError(again, 409, 'GAME_FINISHED');
+
+  const askAfter = await api('POST', `/api/games/${firstGame.id}/ask`, {
+    token: quotaUser.accessToken,
+    body: { question: '结束了吗' },
+  });
+  assertError(askAfter, 409, 'GAME_FINISHED');
+});
+
+await check('指认正确可得满分复盘', async () => {
+  const correct = await api('POST', `/api/games/${lastGame.id}/finish`, {
+    token: quotaUser.accessToken,
+    body: { culpritId: 'npc-2', reasoning: '时间线对不上' },
+  });
+  assert.equal(correct.status, 200, correct.text);
+  assert.equal(correct.json.data.review.isCorrect, true);
+  assert.equal(correct.json.data.review.score, 100);
+});
+
+await check('匿名设备进度：读写、缺设备号 401、登录后合并', async () => {
+  const state = { chapter: 3, solved: [1, 2], jigsaw: { size: 3, order: [2, 0, 1, 3, 4, 5, 6, 7, 8] }, jigsawChapter: 3, muted: true };
+
+  const anonymous = await api('PUT', '/api/progress', {
+    headers: { 'X-Device-Id': 'shared-device' },
+    body: { state },
+  });
+  assert.equal(anonymous.status, 200, anonymous.text);
+  assert.equal(anonymous.json.data.owner, 'device');
+  assert.equal(anonymous.json.data.revision, 1);
+
+  const read = await api('GET', '/api/progress', { headers: { 'X-Device-Id': 'shared-device' } });
+  assert.equal(read.status, 200);
+  assert.deepEqual(read.json.data.state, state);
+
+  const noDevice = await api('GET', '/api/progress');
+  assertError(noDevice, 401, 'UNAUTHORIZED');
+
+  const merged = await login('merge-user', { deviceId: 'shared-device' });
+  assert.equal(merged.progress.merged, true);
+
+  const after = await api('GET', '/api/progress', { token: merged.accessToken });
+  assert.equal(after.status, 200);
+  assert.equal(after.json.data.owner, 'user');
+  assert.equal(after.json.data.state.chapter, 3);
+  assert.deepEqual(after.json.data.state.solved, [1, 2]);
+});
+
+await check('手动合并接口：已合并设备返回 already-merged', async () => {
+  const logged = await login('merge-user', { deviceId: 'manual-device' });
+  await api('PUT', '/api/progress', {
+    headers: { 'X-Device-Id': 'manual-device' },
+    body: { state: { chapter: 2, solved: [1], jigsaw: null, jigsawChapter: 0, muted: false } },
+  });
+  const res = await api('POST', '/api/progress/merge', {
+    token: logged.accessToken,
+    body: { deviceId: 'manual-device' },
+  });
+  assert.equal(res.status, 200, res.text);
+
+  const again = await api('POST', '/api/progress/merge', {
+    token: logged.accessToken,
+    body: { deviceId: 'manual-device' },
+  });
+  assert.equal(again.json.data.merged, false);
+  assert.equal(again.json.data.reason, 'already-merged');
+});
+
+await check('注销冷静期：15 天后到期清理，期内登录自动撤销', async () => {
+  const user = await login('deletion-user', { deviceId: 'deletion-device' });
+  const requested = await api('DELETE', '/api/me', { token: user.accessToken });
+  assert.equal(requested.status, 202, requested.text);
+  assert.equal(requested.json.data.status, 'pending_deletion');
+  assert.equal(requested.json.data.coolingDays, 15);
+  assert.equal(
+    Date.parse(requested.json.data.scheduledAt) - Date.parse(requested.json.data.requestedAt),
+    15 * 24 * 3600 * 1000,
+  );
+
+  const revoked = await api('GET', '/api/me', { token: user.accessToken });
+  assertError(revoked, 401, 'UNAUTHORIZED');
+
+  const restored = await login('deletion-user', { deviceId: 'deletion-device' });
+  assert.equal(restored.user.status, 'active');
+  assert.equal(restored.user.deletionScheduledAt, null);
+
+  const requestedAgain = await api('DELETE', '/api/me', { token: restored.accessToken });
+  assert.equal(requestedAgain.status, 202);
+
+  advanceDays(16);
+  const reborn = await login('deletion-user', { deviceId: 'deletion-device' });
+  assert.equal(reborn.isNewUser, true, '冷静期到期后应清理旧账号并重新建号');
+  assert.notEqual(reborn.user.id, user.user.id);
+
+  const rows = inspectDb((db) =>
+    db.prepare('SELECT COUNT(*) AS total FROM users WHERE id = ?').get(user.user.id),
+  );
+  assert.equal(Number(rows.total), 0, '到期账号应已物理删除');
+});
+
+await check('加密落库：数据库文件中没有 openid 明文', async () => {
+  const rows = inspectDb((db) => db.prepare('SELECT openid_enc, openid_hash FROM users').all());
+  assert.ok(rows.length >= 1);
+  for (const row of rows) {
+    assert.match(row.openid_enc, /^v1\./);
+    assert.match(row.openid_hash, /^[0-9a-f]{64}$/);
+    assert.ok(!row.openid_enc.includes('mock-'), 'openid 密文中包含明文');
+  }
+
+  const bytes = readDatabaseBytes();
+  for (const plain of [MEMBER_OPENID, 'mock-admin', 'mock-h5-']) {
+    assert.equal(bytes.includes(Buffer.from(plain)), false, `数据库文件中出现 openid 明文：${plain}`);
+  }
+});
+
+await check('登出后令牌立即失效', async () => {
+  const user = await login('logout-user', { deviceId: 'logout-device' });
+  const out = await api('POST', '/api/auth/logout', { token: user.accessToken });
+  assert.equal(out.status, 204);
+  const after = await api('GET', '/api/me', { token: user.accessToken });
+  assertError(after, 401, 'UNAUTHORIZED');
+});
+
+await check('access 过期后 401，refresh 仍可换取新令牌', async () => {
+  const user = await login(MEMBER_CODE, { deviceId: 'expiry-device' });
+  advance(3 * 3600 * 1000);
+
+  const expired = await api('GET', '/api/me', { token: user.accessToken });
+  assertError(expired, 401, 'SESSION_EXPIRED');
+
+  const refreshed = await api('POST', '/api/auth/refresh', { body: { refreshToken: user.refreshToken } });
+  assert.equal(refreshed.status, 200, refreshed.text);
+  const me = await api('GET', '/api/me', { token: refreshed.json.data.accessToken });
+  assert.equal(me.status, 200, me.text);
+});
+
+await check('重启后账号与会话仍可从 SQLite 恢复', async () => {
+  await restart();
+  const user = await login(MEMBER_CODE, { deviceId: 'device-a' });
+  assert.equal(user.isNewUser, false, '重启后不应重新建号');
+});
+
+await check('配置守卫：生产环境禁止 CORS *、mock 微信与 mock AI', async () => {
+  const base = { ...env, NODE_ENV: 'production' };
+  for (const [patch, keyword] of [
+    [{ CORS_ORIGINS: '*' }, 'CORS_ORIGINS'],
+    [{ WECHAT_DRIVER: 'mock' }, 'WECHAT_DRIVER'],
+    [{ AI_DRIVER: 'mock' }, 'AI_DRIVER'],
+  ]) {
+    let error = null;
+    try {
+      loadConfig({ ...base, CORS_ORIGINS: 'https://h5.example.com', WECHAT_DRIVER: 'real', ...patch });
+    } catch (caught) {
+      error = caught;
+    }
+    assert.ok(error, `期望配置校验失败：${keyword}`);
+    assert.match(error.message, new RegExp(keyword));
+  }
+
+  let missingSecret = null;
+  try {
+    loadConfig({ ...env, AUTH_SECRET: '' });
+  } catch (caught) {
+    missingSecret = caught;
+  }
+  assert.ok(missingSecret);
+  assert.match(missingSecret.message, /AUTH_SECRET/);
+});
+
+await app.close();
+rmSync(dataDir, { recursive: true, force: true });
+
+const failed = results.filter((item) => !item.ok);
+console.log('\n----------------------------------------');
+console.log(`冒烟测试：${results.length - failed.length}/${results.length} 通过`);
+if (failed.length > 0) {
+  for (const item of failed) console.error(`失败：${item.name}\n${item.error?.stack ?? item.error}`);
   process.exitCode = 1;
-} finally {
-  await app.close();
-  rmSync(dataDir, { recursive: true, force: true });
 }

@@ -30,6 +30,37 @@ export function defaultProgressState(chapterIds: number[]): ProgressState {
   };
 }
 
+/**
+ * 合并匿名设备进度与账号进度（登录时自动执行）：
+ * - 章节取更靠后的一个，同章节按 updatedAt 较新者；
+ * - solved 取并集；
+ * - 拼图快照与静音状态跟随较新的一份；
+ * - jigsawChapter 取两者较大值，保证恢复时不会回到更早的章节。
+ */
+export function mergeProgressStates(
+  base: ProgressState | null,
+  baseUpdatedAt: string | null,
+  incoming: ProgressState | null,
+  incomingUpdatedAt: string | null,
+): ProgressState | null {
+  if (!base) return incoming;
+  if (!incoming) return base;
+
+  const incomingIsNewer = (incomingUpdatedAt ?? '') >= (baseUpdatedAt ?? '');
+  const chapter = Math.max(base.chapter, incoming.chapter);
+  const sameChapter = base.chapter === incoming.chapter;
+  const chapterState = sameChapter ? (incomingIsNewer ? incoming : base) : chapter === incoming.chapter ? incoming : base;
+  const newer = incomingIsNewer ? incoming : base;
+
+  return {
+    chapter,
+    solved: [...new Set([...base.solved, ...incoming.solved])].sort((a, b) => a - b),
+    jigsaw: newer.jigsaw ?? chapterState.jigsaw,
+    jigsawChapter: Math.max(base.jigsawChapter, incoming.jigsawChapter),
+    muted: newer.muted,
+  };
+}
+
 interface Issue {
   field: string;
   message: string;

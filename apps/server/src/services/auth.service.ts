@@ -1,220 +1,247 @@
 import type { AppConfig } from '../config/index.ts';
-import { maskPhone, normalizePhone, normalizeVerificationCode } from '../domain/phone.ts';
 import type { SessionIdentity } from '../domain/session.ts';
+import { isLoginPlatform, type LoginPlatform } from '../domain/session.ts';
 import type { AdminUserList, PublicUser, UserRole } from '../domain/user.ts';
 import { AppError } from '../errors/app-error.ts';
-import type { ProgressRepository } from '../repositories/progress.repository.ts';
+import type { GameRepository } from '../repositories/game.repository.ts';
 import type { QuotaRepository } from '../repositories/quota.repository.ts';
 import type { SessionRepository } from '../repositories/session.repository.ts';
-import { DuplicatePhoneError, type UserRecord, type UserRepository } from '../repositories/user.repository.ts';
-import type { VerificationCodeRepository } from '../repositories/verification-code.repository.ts';
+import { DuplicateOpenIdError, type UserRecord, type UserRepository } from '../repositories/user.repository.ts';
 import {
-  decryptPhone,
-  encryptPhone,
+  decryptIdentifier,
+  encryptIdentifier,
   generateId,
   generateSessionToken,
-  generateVerificationCode,
-  hashCode,
-  hashIp,
-  hashPhone,
+  hashOpenId,
   hashToken,
-  safeEqualHex,
+  hashUnionId,
+  maskOpenId,
   type SecurityContext,
 } from '../security/crypto.ts';
 import type { Clock } from '../utils/clock.ts';
 import type { Logger } from '../utils/logger.ts';
-import type { SmsSender } from './sms/sms-sender.ts';
+import type { ProgressService } from './progress.service.ts';
+import type { WechatProvider } from './wechat/wechat-provider.ts';
 
 export interface AuthServiceDeps {
   config: AppConfig;
   security: SecurityContext;
   logger: Logger;
   clock: Clock;
-  sms: SmsSender;
+  wechat: WechatProvider;
   users: UserRepository;
-  codes: VerificationCodeRepository;
   sessions: SessionRepository;
-  progress: ProgressRepository;
   quota: QuotaRepository;
+  games: GameRepository;
+  progress: ProgressService;
 }
 
-export interface SendCodeResult {
-  expiresInSeconds: number;
-  resendAfterSeconds: number;
-  /** 仅开发模式返回，方便本地联调；生产环境不下发 */
-  devCode?: string;
+export interface TokenPair {
+  tokenType: 'Bearer';
+  accessToken: string;
+  refreshToken: string;
+  accessExpiresAt: string;
+  refreshExpiresAt: string;
 }
 
-export interface LoginResult {
-  token: string;
-  expiresAt: string;
+export interface SessionView {
+  id: string;
+  deviceId: string;
+  platform: LoginPlatform;
+}
+
+export interface LoginResult extends TokenPair {
   isNewUser: boolean;
   user: PublicUser;
+  session: SessionView;
+  progress: { merged: boolean; revision: number } | null;
+}
+
+export interface RefreshResult extends TokenPair {
+  user: PublicUser;
+  session: SessionView;
+}
+
+export interface DeletionRequestResult {
+  status: 'pending_deletion';
+  requestedAt: string;
+  scheduledAt: string;
+  coolingDays: number;
+}
+
+export interface WechatLoginInput {
+  code: unknown;
+  platform: unknown;
+  deviceId?: unknown;
+  deviceName?: unknown;
+  nickname?: unknown;
+  avatarUrl?: unknown;
 }
 
 /**
- * 手机号 + 短信验证码的注册登录与会话管理。
- * 无密码体系；验证码一次性、有有效期与错误次数上限；会话滑动续期。
+ * 微信授权登录 + access/refresh 双令牌会话。
+ * 账号标识（openid/unionid）加密落库，查询走 HMAC 唯一索引；
+ * 令牌与验证码一样只存哈希，明文只在响应里出现一次。
  */
 export class AuthService {
   private readonly config: AppConfig;
   private readonly security: SecurityContext;
   private readonly logger: Logger;
   private readonly clock: Clock;
-  private readonly sms: SmsSender;
+  private readonly wechat: WechatProvider;
   private readonly users: UserRepository;
-  private readonly codes: VerificationCodeRepository;
   private readonly sessions: SessionRepository;
-  private readonly progress: ProgressRepository;
   private readonly quota: QuotaRepository;
-  private readonly exposeDevCode: boolean;
+  private readonly games: GameRepository;
+  private readonly progress: ProgressService;
 
   constructor(deps: AuthServiceDeps) {
     this.config = deps.config;
     this.security = deps.security;
     this.logger = deps.logger;
     this.clock = deps.clock;
-    this.sms = deps.sms;
+    this.wechat = deps.wechat;
     this.users = deps.users;
-    this.codes = deps.codes;
     this.sessions = deps.sessions;
-    this.progress = deps.progress;
     this.quota = deps.quota;
-    this.exposeDevCode = deps.config.sms.driver === 'dev' && deps.config.nodeEnv !== 'production';
+    this.games = deps.games;
+    this.progress = deps.progress;
   }
 
-  async sendCode(input: { phone: unknown; ip: string | null }): Promise<SendCodeResult> {
-    const phone = normalizePhone(input.phone);
-    const phoneHash = hashPhone(phone, this.security.authSecret);
-    const ipHash = input.ip ? hashIp(input.ip, this.security.authSecret) : null;
-    const nowMs = this.clock.now().getTime();
-    const policy = this.config.verification;
+  async wechatLogin(input: WechatLoginInput): Promise<LoginResult> {
+    const code = readRequiredString(input.code, 'code', 512);
+    const platform = readPlatform(input.platform);
+    const deviceId = readOptionalString(input.deviceId, 'deviceId', 128) ?? generateId();
+    const deviceName = readOptionalString(input.deviceName, 'deviceName', 120);
+    const nickname = readOptionalString(input.nickname, 'nickname', 40);
+    const avatarUrl = readOptionalString(input.avatarUrl, 'avatarUrl', 500);
 
-    const latest = await this.codes.findLatestByPhone(phoneHash);
-    if (latest) {
-      const elapsedSeconds = (nowMs - Date.parse(latest.createdAt)) / 1000;
-      if (elapsedSeconds < policy.sendCooldownSeconds) {
-        throw this.rateLimited('cooldown', Math.ceil(policy.sendCooldownSeconds - elapsedSeconds));
-      }
+    // 每次登录前清理到期的注销账号，避免过期数据继续占用 openid
+    await this.purgeDueDeletions();
+
+    const wechatSession = await this.wechat.exchangeCode({ code, platform });
+    const openIdHash = hashOpenId(wechatSession.openId, this.security.authSecret);
+    const nowIso = new Date(this.clock.now().getTime()).toISOString();
+    const isAdmin = this.config.auth.adminOpenIds.includes(wechatSession.openId);
+
+    const { record, isNewUser, restored } = await this.findOrCreateUser(
+      wechatSession,
+      openIdHash,
+      isAdmin,
+      nowIso,
+      nickname,
+      avatarUrl,
+    );
+
+    if (record.status === 'banned') {
+      throw new AppError('FORBIDDEN', '该账号已被停用', { status: 403, code: 'FORBIDDEN' });
     }
 
-    const hourAgo = new Date(nowMs - 60 * 60 * 1000).toISOString();
-    const sentThisHour = await this.codes.countSentSince(phoneHash, hourAgo);
-    if (sentThisHour >= policy.maxPerHour) throw this.rateLimited('phone_hour', 3600);
-
-    if (ipHash) {
-      const sentByIp = await this.codes.countSentByIpSince(ipHash, hourAgo);
-      if (sentByIp >= policy.maxPerIpPerHour) throw this.rateLimited('ip_hour', 3600);
-    }
-
-    await this.codes.invalidateActive(phoneHash, new Date(nowMs).toISOString());
-
-    const code = generateVerificationCode();
-    const createdAt = new Date(nowMs).toISOString();
-    await this.codes.create({
-      id: generateId(),
-      phoneHash,
-      codeHash: hashCode(phoneHash, code, this.security.authSecret),
-      ipHash,
-      maxAttempts: policy.maxAttempts,
-      expiresAt: new Date(nowMs + policy.codeTtlSeconds * 1000).toISOString(),
-      createdAt,
+    const tokens = await this.issueSession({
+      user: record,
+      deviceId,
+      deviceName,
+      platform,
+      nowIso,
     });
 
-    await this.sms.send({ phone, code, expiresInSeconds: policy.codeTtlSeconds });
-    this.logger.info('verification_code_sent', {
-      phoneMasked: maskPhone(phone),
-      expiresInSeconds: policy.codeTtlSeconds,
-    });
-
-    const result: SendCodeResult = {
-      expiresInSeconds: policy.codeTtlSeconds,
-      resendAfterSeconds: policy.sendCooldownSeconds,
-    };
-    if (this.exposeDevCode) result.devCode = code;
-    return result;
-  }
-
-  async verify(input: { phone: unknown; code: unknown; ip: string | null }): Promise<LoginResult> {
-    const phone = normalizePhone(input.phone);
-    const code = normalizeVerificationCode(input.code);
-    const phoneHash = hashPhone(phone, this.security.authSecret);
-    const nowMs = this.clock.now().getTime();
-    const nowIso = new Date(nowMs).toISOString();
-
-    const record = await this.codes.findLatestByPhone(phoneHash);
-    if (!record) throw AppError.badRequest('CODE_INVALID', '验证码不正确或已失效');
-    if (record.consumedAt) throw AppError.badRequest('CODE_INVALID', '验证码已使用，请重新获取');
-    if (Date.parse(record.expiresAt) <= nowMs) {
-      throw new AppError('CODE_EXPIRED', '验证码已过期，请重新获取', { status: 400, code: 'CODE_EXPIRED' });
-    }
-    if (record.attempts >= record.maxAttempts) {
-      throw this.attemptsExceeded(record.maxAttempts);
-    }
-
-    const expected = record.codeHash;
-    const actual = hashCode(phoneHash, code, this.security.authSecret);
-    if (!safeEqualHex(expected, actual)) {
-      const attempts = await this.codes.incrementAttempts(record.id);
-      const remaining = Math.max(record.maxAttempts - attempts, 0);
-      if (remaining === 0) throw this.attemptsExceeded(record.maxAttempts);
-      throw AppError.badRequest('CODE_INVALID', '验证码不正确', { remainingAttempts: remaining });
-    }
-
-    const consumed = await this.codes.consume(record.id, nowIso);
-    if (!consumed) throw AppError.badRequest('CODE_INVALID', '验证码已使用，请重新获取');
-
-    const isAdminPhone = this.config.auth.adminPhones.includes(phone);
-    const user = await this.findOrCreateUser(phone, phoneHash, isAdminPhone, nowIso);
-
-    const token = generateSessionToken();
-    const expiresAt = new Date(nowMs + this.config.session.ttlSeconds * 1000).toISOString();
-    await this.sessions.create({
-      id: generateId(),
-      userId: user.record.id,
-      tokenHash: hashToken(token),
-      createdAt: nowIso,
-      lastUsedAt: nowIso,
-      expiresAt,
-    });
+    const mergeResult = await this.progress.mergeDeviceIntoUser(record.id, deviceId);
 
     this.logger.info('user_login', {
-      userId: user.record.id,
-      isNewUser: user.isNewUser,
-      role: user.record.role,
-      ipHash: input.ip ? hashIp(input.ip, this.security.authSecret).slice(0, 8) : null,
+      userId: record.id,
+      isNewUser,
+      restored,
+      role: record.role,
+      platform,
+      deviceId,
+      evictedSessions: tokens.evictedSessionIds.length,
+      progressMerged: mergeResult.merged,
     });
 
     return {
-      token,
-      expiresAt,
-      isNewUser: user.isNewUser,
-      user: this.toPublicUser(user.record),
+      ...tokens.pair,
+      isNewUser,
+      user: this.toPublicUser(record),
+      session: { id: tokens.sessionId, deviceId, platform },
+      progress: { merged: mergeResult.merged, revision: mergeResult.revision },
     };
   }
 
-  /** 会话校验 + 滑动续期（写入按 touchIntervalSeconds 节流） */
-  async resolveSession(token: string): Promise<SessionIdentity> {
-    const session = await this.sessions.findByTokenHash(hashToken(token));
-    if (!session || session.revokedAt) throw AppError.unauthorized('登录状态已失效，请重新登录');
-
+  /** 刷新令牌：每次刷新都轮换 access 与 refresh；旧 refresh 再次使用视为泄露，吊销整族 */
+  async refresh(refreshTokenInput: unknown): Promise<RefreshResult> {
+    const refreshToken = readRequiredString(refreshTokenInput, 'refreshToken', 512);
     const nowMs = this.clock.now().getTime();
-    if (Date.parse(session.expiresAt) <= nowMs) throw AppError.sessionExpired();
+    const nowIso = new Date(nowMs).toISOString();
+    const refreshHash = hashToken(refreshToken);
+    const session = await this.sessions.findByRefreshHash(refreshHash);
+
+    if (!session) throw AppError.sessionExpired();
+    if (session.revokedAt !== null) throw AppError.sessionExpired();
+
+    // 命中的是「上一次已被轮换掉」的 refresh：判定为重放，吊销整族
+    if (session.refreshHash !== refreshHash) {
+      await this.sessions.revokeFamily(session.familyId, nowIso);
+      this.logger.warn('refresh_token_reused', { userId: session.userId, familyId: session.familyId });
+      throw AppError.sessionExpired();
+    }
+    if (Date.parse(session.refreshExpiresAt) <= nowMs) throw AppError.sessionExpired();
 
     const user = await this.users.findById(session.userId);
-    if (!user) throw AppError.unauthorized('账号不存在或已注销');
+    if (!user || user.status !== 'active') throw AppError.sessionExpired();
+
+    const accessToken = generateSessionToken();
+    const refreshTokenNext = generateSessionToken();
+    const accessExpiresAt = new Date(nowMs + this.config.session.accessTtlSeconds * 1000).toISOString();
+    const refreshExpiresAt = new Date(nowMs + this.config.session.refreshTtlSeconds * 1000).toISOString();
+
+    const rotated = await this.sessions.rotate({
+      currentRefreshHash: session.refreshHash,
+      accessHash: hashToken(accessToken),
+      refreshHash: hashToken(refreshTokenNext),
+      accessExpiresAt,
+      refreshExpiresAt,
+      rotatedAt: nowIso,
+    });
+
+    if (!rotated) {
+      await this.sessions.revokeFamily(session.familyId, nowIso);
+      this.logger.warn('refresh_rotate_conflict', { userId: session.userId, familyId: session.familyId });
+      throw AppError.sessionExpired();
+    }
+
+    return {
+      tokenType: 'Bearer',
+      accessToken,
+      refreshToken: refreshTokenNext,
+      accessExpiresAt,
+      refreshExpiresAt,
+      user: this.toPublicUser(user),
+      session: { id: session.id, deviceId: session.deviceId, platform: session.platform },
+    };
+  }
+
+  /** access token 校验；access 过期返回 SESSION_EXPIRED，客户端据此走 refresh */
+  async resolveSession(accessToken: string): Promise<SessionIdentity> {
+    const session = await this.sessions.findByAccessHash(hashToken(accessToken));
+    if (!session || session.revokedAt !== null) throw AppError.unauthorized('登录状态已失效，请重新登录');
+
+    const nowMs = this.clock.now().getTime();
+    if (Date.parse(session.accessExpiresAt) <= nowMs) throw AppError.sessionExpired();
+
+    const user = await this.users.findById(session.userId);
+    if (!user || user.status !== 'active') throw AppError.unauthorized('账号不存在或已注销');
 
     if (nowMs - Date.parse(session.lastUsedAt) >= this.config.session.touchIntervalSeconds * 1000) {
-      const expiresAt = new Date(nowMs + this.config.session.ttlSeconds * 1000).toISOString();
-      await this.sessions.touch(session.id, new Date(nowMs).toISOString(), expiresAt);
-      session.expiresAt = expiresAt;
+      await this.sessions.touch(session.id, new Date(nowMs).toISOString());
     }
 
     return {
       sessionId: session.id,
       userId: user.id,
       role: user.role,
-      expiresAt: session.expiresAt,
+      deviceId: session.deviceId,
+      platform: session.platform,
+      accessExpiresAt: session.accessExpiresAt,
     };
   }
 
@@ -229,15 +256,38 @@ export class AuthService {
     return this.toPublicUser(user);
   }
 
-  /** 注销账号：按依赖顺序清理进度、额度、会话、验证码与用户记录 */
-  async deleteAccount(userId: string): Promise<void> {
+  /** 注销申请：进入 15 天冷静期，立即吊销全部会话；期内重新登录即撤销 */
+  async requestDeletion(userId: string): Promise<DeletionRequestResult> {
+    const nowMs = this.clock.now().getTime();
+    const coolingDays = this.config.account.deletionCoolingDays;
+    const requestedAt = new Date(nowMs).toISOString();
+    const scheduledAt = new Date(nowMs + coolingDays * 24 * 3600 * 1000).toISOString();
+
     const user = await this.users.findById(userId);
-    await this.progress.deleteByUserId(userId);
-    await this.quota.deleteByUserId(userId);
-    await this.sessions.deleteByUserId(userId);
-    if (user) await this.codes.deleteByPhoneHash(user.phoneHash);
-    await this.users.deleteById(userId);
-    this.logger.info('account_deleted', { userId, hadUser: Boolean(user) });
+    if (!user) throw new AppError('USER_NOT_FOUND', '账号不存在', { status: 404, code: 'USER_NOT_FOUND' });
+
+    await this.users.markPendingDeletion(userId, requestedAt, scheduledAt);
+    await this.sessions.revokeAllByUserId(userId, requestedAt);
+    this.logger.info('account_deletion_requested', { userId, scheduledAt, coolingDays });
+
+    return { status: 'pending_deletion', requestedAt, scheduledAt, coolingDays };
+  }
+
+  /** 到期物理删除：进度、额度、对局、会话、用户记录一并清理 */
+  async purgeDueDeletions(): Promise<number> {
+    const nowIso = new Date(this.clock.now().getTime()).toISOString();
+    const due = await this.users.findDueDeletions(nowIso, 100);
+    let purged = 0;
+    for (const user of due) {
+      await this.progress.deleteByUserId(user.id);
+      await this.quota.deleteByUserId(user.id);
+      await this.games.deleteByUserId(user.id);
+      await this.sessions.deleteByUserId(user.id);
+      await this.users.deleteById(user.id);
+      purged += 1;
+      this.logger.info('account_purged', { userId: user.id });
+    }
+    return purged;
   }
 
   async listUsers(input: { limit: number; offset: number }): Promise<AdminUserList> {
@@ -245,75 +295,153 @@ export class AuthService {
     return { total, limit: input.limit, offset: input.offset, items: records.map((record) => this.toPublicUser(record)) };
   }
 
+  private async issueSession(input: {
+    user: UserRecord;
+    deviceId: string;
+    deviceName: string | null;
+    platform: LoginPlatform;
+    nowIso: string;
+  }): Promise<{ pair: TokenPair; sessionId: string; evictedSessionIds: string[] }> {
+    const accessToken = generateSessionToken();
+    const refreshToken = generateSessionToken();
+    const nowMs = Date.parse(input.nowIso);
+    const accessExpiresAt = new Date(nowMs + this.config.session.accessTtlSeconds * 1000).toISOString();
+    const refreshExpiresAt = new Date(nowMs + this.config.session.refreshTtlSeconds * 1000).toISOString();
+    const sessionId = generateId();
+
+    const { evictedSessionIds } = await this.sessions.createWithLimit(
+      {
+        id: sessionId,
+        userId: input.user.id,
+        accessHash: hashToken(accessToken),
+        refreshHash: hashToken(refreshToken),
+        familyId: generateId(),
+        deviceId: input.deviceId,
+        deviceName: input.deviceName,
+        platform: input.platform,
+        createdAt: input.nowIso,
+        lastUsedAt: input.nowIso,
+        accessExpiresAt,
+        refreshExpiresAt,
+      },
+      this.config.session.maxDevices,
+    );
+
+    return {
+      pair: { tokenType: 'Bearer', accessToken, refreshToken, accessExpiresAt, refreshExpiresAt },
+      sessionId,
+      evictedSessionIds,
+    };
+  }
+
   private async findOrCreateUser(
-    phone: string,
-    phoneHash: string,
-    isAdminPhone: boolean,
+    wechatSession: { openId: string; unionId: string | null },
+    openIdHash: string,
+    isAdmin: boolean,
     nowIso: string,
-  ): Promise<{ record: UserRecord; isNewUser: boolean }> {
-    const existing = await this.users.findByPhoneHash(phoneHash);
+    nickname: string | null,
+    avatarUrl: string | null,
+  ): Promise<{ record: UserRecord; isNewUser: boolean; restored: boolean }> {
+    const existing = await this.users.findByOpenIdHash(openIdHash);
     if (existing) {
       let record = existing;
-      if (isAdminPhone && existing.role !== 'admin') {
-        await this.users.updateRole(existing.id, 'admin');
-        record = { ...existing, role: 'admin' };
-        this.logger.info('user_role_promoted', { userId: existing.id, role: 'admin' });
+      let restored = false;
+
+      if (existing.status === 'pending_deletion') {
+        await this.users.restoreActive(existing.id);
+        record = {
+          ...existing,
+          status: 'active',
+          deletionRequestedAt: null,
+          deletionScheduledAt: null,
+        };
+        restored = true;
+        this.logger.info('account_deletion_cancelled', { userId: existing.id });
       }
+
+      if (isAdmin && record.role !== 'admin') {
+        await this.users.updateRole(record.id, 'admin');
+        record = { ...record, role: 'admin' };
+        this.logger.info('user_role_promoted', { userId: record.id, role: 'admin' });
+      }
+
       await this.users.markLogin(record.id, nowIso);
-      return { record: { ...record, lastLoginAt: nowIso }, isNewUser: false };
+      return { record: { ...record, lastLoginAt: nowIso }, isNewUser: false, restored };
     }
 
     try {
       const record = await this.users.create({
         id: generateId(),
-        phoneHash,
-        phoneEnc: encryptPhone(phone, this.security.phoneKey),
-        nickname: null,
-        role: isAdminPhone ? 'admin' : 'member',
+        openIdHash,
+        openIdEnc: encryptIdentifier(wechatSession.openId, this.security.idKey),
+        unionIdHash: wechatSession.unionId
+          ? hashUnionId(wechatSession.unionId, this.security.authSecret)
+          : null,
+        unionIdEnc: wechatSession.unionId ? encryptIdentifier(wechatSession.unionId, this.security.idKey) : null,
+        nickname,
+        avatarUrl,
+        role: isAdmin ? 'admin' : 'member',
         createdAt: nowIso,
         lastLoginAt: nowIso,
       });
-      return { record, isNewUser: true };
+      return { record, isNewUser: true, restored: false };
     } catch (error) {
-      if (error instanceof DuplicatePhoneError) {
-        const record = await this.users.findByPhoneHash(phoneHash);
-        if (record) return { record, isNewUser: false };
+      if (error instanceof DuplicateOpenIdError) {
+        const record = await this.users.findByOpenIdHash(openIdHash);
+        if (record) return { record, isNewUser: false, restored: false };
       }
       throw error;
     }
   }
 
   private toPublicUser(record: UserRecord): PublicUser {
-    let phoneMasked = '****';
+    let openidMasked = '****';
     try {
-      phoneMasked = maskPhone(decryptPhone(record.phoneEnc, this.security.phoneKey));
+      openidMasked = maskOpenId(decryptIdentifier(record.openIdEnc, this.security.idKey));
     } catch (error) {
-      this.logger.error('phone_decrypt_failed', { userId: record.id, error });
+      this.logger.error('openid_decrypt_failed', { userId: record.id, error });
     }
     return {
       id: record.id,
       nickname: record.nickname,
+      avatarUrl: record.avatarUrl,
       role: record.role as UserRole,
-      phoneMasked,
+      status: record.status,
+      openidMasked,
       createdAt: record.createdAt,
       lastLoginAt: record.lastLoginAt,
+      deletionScheduledAt: record.deletionScheduledAt,
     };
   }
+}
 
-  private rateLimited(scope: string, retryAfterSeconds: number): AppError {
-    return new AppError('RATE_LIMITED', '操作过于频繁，请稍后再试', {
-      status: 429,
-      code: 'RATE_LIMITED',
-      details: { scope, retryAfterSeconds },
-      headers: { 'Retry-After': String(Math.max(Math.ceil(retryAfterSeconds), 1)) },
-    });
+function readRequiredString(raw: unknown, field: string, maxLength: number): string {
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    throw AppError.badRequest('VALIDATION_FAILED', `${field} 需为非空字符串`, { field });
   }
+  const value = raw.trim();
+  if (value.length > maxLength) {
+    throw AppError.badRequest('VALIDATION_FAILED', `${field} 长度不能超过 ${maxLength}`, { field });
+  }
+  return value;
+}
 
-  private attemptsExceeded(maxAttempts: number): AppError {
-    return new AppError('CODE_ATTEMPTS_EXCEEDED', '验证码错误次数过多，请重新获取', {
-      status: 429,
-      code: 'CODE_ATTEMPTS_EXCEEDED',
-      details: { maxAttempts },
-    });
+function readOptionalString(raw: unknown, field: string, maxLength: number): string | null {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string') {
+    throw AppError.badRequest('VALIDATION_FAILED', `${field} 需为字符串`, { field });
   }
+  const value = raw.trim();
+  if (value === '') return null;
+  if (value.length > maxLength) {
+    throw AppError.badRequest('VALIDATION_FAILED', `${field} 长度不能超过 ${maxLength}`, { field });
+  }
+  return value;
+}
+
+function readPlatform(raw: unknown): LoginPlatform {
+  if (!isLoginPlatform(raw)) {
+    throw AppError.badRequest('VALIDATION_FAILED', 'platform 需为 miniapp 或 h5', { field: 'platform' });
+  }
+  return raw;
 }

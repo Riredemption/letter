@@ -5,11 +5,7 @@ function keyOf(userId: string, date: string): string {
 }
 
 export class MemoryQuotaRepository implements QuotaRepository {
-  private readonly records: Map<string, QuotaUsageRecord>;
-
-  constructor() {
-    this.records = new Map();
-  }
+  private readonly records = new Map<string, QuotaUsageRecord>();
 
   async get(userId: string, date: string): Promise<QuotaUsageRecord | null> {
     const record = this.records.get(keyOf(userId, date));
@@ -28,6 +24,13 @@ export class MemoryQuotaRepository implements QuotaRepository {
       : { userId: input.userId, date: input.date, used: 1, createdAt: input.now, updatedAt: input.now };
     this.records.set(key, record);
     return { ...record };
+  }
+
+  async refund(userId: string, date: string, now: string): Promise<void> {
+    const key = keyOf(userId, date);
+    const existing = this.records.get(key);
+    if (!existing || existing.used <= 0) return;
+    this.records.set(key, { ...existing, used: existing.used - 1, updatedAt: now });
   }
 
   async deleteByUserId(userId: string): Promise<void> {

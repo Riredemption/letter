@@ -12,6 +12,8 @@ export interface RequestContext {
   res: ServerResponse;
   method: string;
   path: string;
+  /** 路由参数，例如 /api/games/:id 的 id */
+  params: Record<string, string>;
   query: URLSearchParams;
   requestId: string;
   config: AppConfig;

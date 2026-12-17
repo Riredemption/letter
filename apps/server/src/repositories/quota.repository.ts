@@ -22,5 +22,7 @@ export interface QuotaRepository {
    * 返回扣减后的记录；已达上限（或并发竞争中失败）返回 null。
    */
   consume(input: ConsumeQuotaInput): Promise<QuotaUsageRecord | null>;
+  /** 生成失败时退回一次额度；不会低于 0 */
+  refund(userId: string, date: string, now: string): Promise<void>;
   deleteByUserId(userId: string): Promise<void>;
 }

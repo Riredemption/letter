@@ -8,9 +8,6 @@ export type AppErrorCode =
   | 'SESSION_EXPIRED'
   | 'FORBIDDEN'
   | 'USER_NOT_FOUND'
-  | 'CODE_INVALID'
-  | 'CODE_EXPIRED'
-  | 'CODE_ATTEMPTS_EXCEEDED'
   | 'RATE_LIMITED'
   | 'DAILY_LIMIT_REACHED'
   | 'FORBIDDEN_ORIGIN'
@@ -18,7 +15,15 @@ export type AppErrorCode =
   | 'METHOD_NOT_ALLOWED'
   | 'PROGRESS_CONFLICT'
   | 'CONTENT_INVALID'
-  | 'SMS_UNAVAILABLE'
+  | 'WECHAT_CODE_INVALID'
+  | 'WECHAT_UNAVAILABLE'
+  | 'GAME_NOT_FOUND'
+  | 'GAME_FINISHED'
+  | 'ASK_LIMIT_REACHED'
+  | 'CONTENT_BLOCKED'
+  | 'SCRIPT_INVALID'
+  | 'SCRIPT_GENERATION_FAILED'
+  | 'AI_UNAVAILABLE'
   | 'INTERNAL_ERROR';
 
 export interface AppErrorInit {
@@ -31,7 +36,7 @@ export interface AppErrorInit {
 /**
  * 业务可预期错误：status/code 会原样返回给客户端。
  * 未被包装的异常一律按 500 INTERNAL_ERROR 处理，不泄露堆栈。
- * 注意：message 会返回给客户端，禁止拼接手机号、验证码、令牌明文。
+ * 注意：message 会返回给客户端，禁止拼接 openid、令牌明文或供应商报文。
  */
 export class AppError extends Error {
   readonly status: number;

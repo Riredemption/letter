@@ -1,6 +1,6 @@
 import type { UserRole } from '../../domain/user.ts';
 import {
-  DuplicatePhoneError,
+  DuplicateOpenIdError,
   type CreateUserInput,
   type ListUsersInput,
   type UserRecord,
@@ -9,31 +9,31 @@ import {
 
 /** 进程内实现：用于本地联调与测试，重启即清空 */
 export class MemoryUserRepository implements UserRepository {
-  private readonly byId: Map<string, UserRecord>;
-  private readonly byPhoneHash: Map<string, string>;
-
-  constructor() {
-    this.byId = new Map();
-    this.byPhoneHash = new Map();
-  }
+  private readonly byId = new Map<string, UserRecord>();
+  private readonly byOpenIdHash = new Map<string, string>();
 
   async findById(id: string): Promise<UserRecord | null> {
     const record = this.byId.get(id);
     return record ? { ...record } : null;
   }
 
-  async findByPhoneHash(phoneHash: string): Promise<UserRecord | null> {
-    const id = this.byPhoneHash.get(phoneHash);
+  async findByOpenIdHash(openIdHash: string): Promise<UserRecord | null> {
+    const id = this.byOpenIdHash.get(openIdHash);
     if (!id) return null;
     const record = this.byId.get(id);
     return record ? { ...record } : null;
   }
 
   async create(input: CreateUserInput): Promise<UserRecord> {
-    if (this.byPhoneHash.has(input.phoneHash)) throw new DuplicatePhoneError();
-    const record: UserRecord = { ...input };
+    if (this.byOpenIdHash.has(input.openIdHash)) throw new DuplicateOpenIdError();
+    const record: UserRecord = {
+      ...input,
+      status: 'active',
+      deletionRequestedAt: null,
+      deletionScheduledAt: null,
+    };
     this.byId.set(record.id, record);
-    this.byPhoneHash.set(record.phoneHash, record.id);
+    this.byOpenIdHash.set(record.openIdHash, record.id);
     return { ...record };
   }
 
@@ -58,10 +58,38 @@ export class MemoryUserRepository implements UserRepository {
     return this.byId.size;
   }
 
+  async markPendingDeletion(id: string, requestedAt: string, scheduledAt: string): Promise<void> {
+    const record = this.byId.get(id);
+    if (!record) return;
+    record.status = 'pending_deletion';
+    record.deletionRequestedAt = requestedAt;
+    record.deletionScheduledAt = scheduledAt;
+  }
+
+  async restoreActive(id: string): Promise<void> {
+    const record = this.byId.get(id);
+    if (!record) return;
+    record.status = 'active';
+    record.deletionRequestedAt = null;
+    record.deletionScheduledAt = null;
+  }
+
+  async findDueDeletions(nowIso: string, limit: number): Promise<UserRecord[]> {
+    return [...this.byId.values()]
+      .filter(
+        (record) =>
+          record.status === 'pending_deletion' &&
+          record.deletionScheduledAt !== null &&
+          record.deletionScheduledAt <= nowIso,
+      )
+      .slice(0, limit)
+      .map((record) => ({ ...record }));
+  }
+
   async deleteById(id: string): Promise<void> {
     const record = this.byId.get(id);
     if (!record) return;
-    this.byPhoneHash.delete(record.phoneHash);
+    this.byOpenIdHash.delete(record.openIdHash);
     this.byId.delete(id);
   }
 }

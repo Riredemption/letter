@@ -3,18 +3,25 @@ import { requireUser } from '../http/guards.ts';
 import { readJsonObject } from '../http/json.ts';
 import type { AuthService } from '../services/auth.service.ts';
 
-export function createSendCodeController(authService: AuthService): RouteHandler {
+export function createWechatLoginController(authService: AuthService): RouteHandler {
   return async (ctx): Promise<ApiResult> => {
     const body = await readJsonObject(ctx.req, ctx.config.http.bodyLimitBytes);
-    const result = await authService.sendCode({ phone: body.phone, ip: ctx.clientIp });
+    const result = await authService.wechatLogin({
+      code: body.code,
+      platform: body.platform,
+      deviceId: body.deviceId,
+      deviceName: body.deviceName,
+      nickname: body.nickname,
+      avatarUrl: body.avatarUrl,
+    });
     return { status: 200, body: { data: result } };
   };
 }
 
-export function createVerifyController(authService: AuthService): RouteHandler {
+export function createRefreshController(authService: AuthService): RouteHandler {
   return async (ctx): Promise<ApiResult> => {
     const body = await readJsonObject(ctx.req, ctx.config.http.bodyLimitBytes);
-    const result = await authService.verify({ phone: body.phone, code: body.code, ip: ctx.clientIp });
+    const result = await authService.refresh(body.refreshToken);
     return { status: 200, body: { data: result } };
   };
 }

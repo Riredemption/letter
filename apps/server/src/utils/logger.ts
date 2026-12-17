@@ -4,7 +4,7 @@ export type { LogLevel };
 
 const LEVEL_WEIGHT: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 const REDACTED_KEYS =
-  /^(authorization|token|access[-_]?token|refresh[-_]?token|tokenHash|cookie|set-cookie|api[-_]?token|password|secret|phone|phoneEnc|phoneNumber)$/i;
+  /^(authorization|token|access[-_]?token|refresh[-_]?token|tokenHash|cookie|set-cookie|api[-_]?token|api[-_]?key|password|secret|phone|phoneEnc|phoneNumber|openid|open[-_]?id|unionid|union[-_]?id|openidEnc|unionidEnc|openidHash|unionidHash|session[-_]?key|refreshToken|accessToken)$/i;
 
 export type LogMeta = Record<string, unknown>;
 

@@ -64,6 +64,16 @@ export class QuotaService {
     return { ...this.toView(day, record.used, identity), consumed: true };
   }
 
+  /**
+   * 生成剧本失败时退回一次额度。
+   * 管理员豁免本来就不落额度记录，重试这里是无害的空操作。
+   */
+  async refund(userId: string): Promise<void> {
+    const now = this.clock.now();
+    const day = quotaDay(now);
+    await this.quota.refund(userId, day.date, now.toISOString());
+  }
+
   private isUnlimited(identity: SessionIdentity): boolean {
     return identity.role === 'admin' && this.config.quota.adminUnlimited;
   }

@@ -2,11 +2,23 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AppConfig } from './config/index.ts';
 import { API_PREFIX, SERVICE_NAME, SERVICE_VERSION } from './constants.ts';
 import { createListUsersController } from './controllers/admin.controller.ts';
-import { createLogoutController, createSendCodeController, createVerifyController } from './controllers/auth.controller.ts';
+import { createLogoutController, createRefreshController, createWechatLoginController } from './controllers/auth.controller.ts';
 import { createContentController } from './controllers/content.controller.ts';
+import {
+  createAskGameController,
+  createCreateGameController,
+  createFinishGameController,
+  createGetGameController,
+  createListGamesController,
+  createThemesController,
+} from './controllers/game.controller.ts';
 import { createHealthController } from './controllers/health.controller.ts';
 import { createDeleteMeController, createGetMeController } from './controllers/me.controller.ts';
-import { createGetProgressController, createPutProgressController } from './controllers/progress.controller.ts';
+import {
+  createGetProgressController,
+  createMergeProgressController,
+  createPutProgressController,
+} from './controllers/progress.controller.ts';
 import { createQuotaConsumeController, createQuotaStatusController } from './controllers/quota.controller.ts';
 import { AppError } from './errors/app-error.ts';
 import { mapError } from './errors/error-handler.ts';
@@ -21,38 +33,46 @@ import {
   adminRoutes,
   authRoutes,
   contentRoutes,
+  gameRoutes,
   healthRoutes,
   meRoutes,
   progressRoutes,
   quotaRoutes,
+  themeRoutes,
 } from './routes/index.ts';
 import { createSecurityContext } from './security/crypto.ts';
+import { createAiProvider } from './services/ai/index.ts';
 import { AuthService } from './services/auth.service.ts';
 import { ContentService } from './services/content.service.ts';
+import { GameService } from './services/game.service.ts';
 import { ProgressService } from './services/progress.service.ts';
 import { QuotaService } from './services/quota.service.ts';
-import { createSmsSender } from './services/sms/sms-sender.ts';
+import { createWechatProvider } from './services/wechat/wechat-provider.ts';
 import { systemClock, type Clock } from './utils/clock.ts';
 import { randomRequestId } from './utils/id.ts';
 import type { Logger } from './utils/logger.ts';
 
-/** 无需登录即可访问的接口（登录/发码本身、健康检查与内容下发） */
+/** 无需登录即可访问的接口（健康检查、内容、题材目录、微信登录与刷新令牌） */
 const PUBLIC_PATHS = new Set([
   `${API_PREFIX}/health`,
   `${API_PREFIX}/content`,
-  `${API_PREFIX}/auth/send-code`,
-  `${API_PREFIX}/auth/verify`,
+  `${API_PREFIX}/themes`,
+  `${API_PREFIX}/auth/wechat`,
+  `${API_PREFIX}/auth/refresh`,
 ]);
 
 export interface AppOptions {
-  /** 注入时钟，便于测试跨日额度与会话过期 */
+  /** 注入时钟，便于测试跨日额度、access 过期与注销冷静期 */
   clock?: Clock;
+  /** 启动时是否清理过期对局与到期注销账号（测试可关闭） */
+  runStartupJobs?: boolean;
 }
 
 export interface AppInstance {
   server: Server;
   repositories: Repositories;
   authService: AuthService;
+  gameService: GameService;
   contentService: ContentService;
   close(): Promise<void>;
 }
@@ -61,30 +81,46 @@ export async function createApp(config: AppConfig, logger: Logger, options: AppO
   const clock = options.clock ?? systemClock;
   const repositories = await createRepositories(config);
   const security = createSecurityContext(config.security);
-  const sms = createSmsSender(config, logger);
+  const wechat = createWechatProvider(config, logger);
+  const ai = createAiProvider(config, logger);
 
   const contentService = new ContentService(config.contentFile);
+  const progressService = new ProgressService(repositories.progress, contentService);
+  const quotaService = new QuotaService({ config, quota: repositories.quota, clock });
   const authService = new AuthService({
     config,
     security,
     logger,
     clock,
-    sms,
+    wechat,
     users: repositories.users,
-    codes: repositories.codes,
     sessions: repositories.sessions,
-    progress: repositories.progress,
     quota: repositories.quota,
+    games: repositories.games,
+    progress: progressService,
   });
-  const quotaService = new QuotaService({ config, quota: repositories.quota, clock });
-  const progressService = new ProgressService(repositories.progress, contentService);
+  const gameService = new GameService({
+    config,
+    ai,
+    games: repositories.games,
+    quota: quotaService,
+    clock,
+    logger,
+  });
+
+  if (options.runStartupJobs !== false) {
+    const purged = await authService.purgeDueDeletions();
+    const cleaned = await gameService.cleanupExpired();
+    if (purged > 0 || cleaned > 0) logger.info('startup_jobs_done', { purgedAccounts: purged, cleanedGames: cleaned });
+  }
 
   const router = new Router([
     ...healthRoutes(createHealthController({ config, startedAt: Date.now() })),
     ...contentRoutes(createContentController({ contentService })),
+    ...themeRoutes(createThemesController(gameService)),
     ...authRoutes({
-      sendCode: createSendCodeController(authService),
-      verify: createVerifyController(authService),
+      wechat: createWechatLoginController(authService),
+      refresh: createRefreshController(authService),
       logout: createLogoutController(authService),
     }),
     ...meRoutes({
@@ -96,9 +132,17 @@ export async function createApp(config: AppConfig, logger: Logger, options: AppO
       status: createQuotaStatusController(quotaService),
       consume: createQuotaConsumeController(quotaService),
     }),
+    ...gameRoutes({
+      create: createCreateGameController(gameService),
+      list: createListGamesController(gameService),
+      get: createGetGameController(gameService),
+      ask: createAskGameController(gameService),
+      finish: createFinishGameController(gameService),
+    }),
     ...progressRoutes({
       get: createGetProgressController(progressService),
       put: createPutProgressController(progressService),
+      merge: createMergeProgressController(progressService),
     }),
   ]);
 
@@ -110,6 +154,7 @@ export async function createApp(config: AppConfig, logger: Logger, options: AppO
     server,
     repositories,
     authService,
+    gameService,
     contentService,
     async close() {
       await new Promise<void>((resolve) => {
@@ -122,7 +167,7 @@ export async function createApp(config: AppConfig, logger: Logger, options: AppO
 }
 
 /**
- * 请求主流程：请求号/日志 -> CORS -> 路由匹配 -> 会话鉴权 -> 控制器 -> 统一错误出口。
+ * 请求主流程：请求号/日志 -> CORS -> 路由匹配 -> 可选会话解析 -> 控制器 -> 统一错误出口。
  */
 async function handleRequest(
   req: IncomingMessage,
@@ -165,7 +210,7 @@ async function handleRequest(
     }
 
     // 先匹配路由，避免未登录时把 404 报成 401
-    const handler = router.resolve(method, url.pathname);
+    const matched = router.resolve(method, url.pathname);
     if (!PUBLIC_PATHS.has(url.pathname)) {
       principal = await resolvePrincipal(req, authService);
     }
@@ -175,6 +220,7 @@ async function handleRequest(
       res,
       method,
       path: url.pathname,
+      params: matched.params,
       query: url.searchParams,
       requestId,
       config,
@@ -183,7 +229,7 @@ async function handleRequest(
       clientIp: getClientIp(req, config.http.trustProxy),
     };
 
-    const result = await handler(ctx);
+    const result = await matched.handler(ctx);
     finish({ ...result, headers: { ...corsHeaders, ...(result.headers ?? {}) } });
   } catch (error) {
     const mapped = mapError(error, requestId, logger);

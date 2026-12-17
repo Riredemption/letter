@@ -1,16 +1,23 @@
 import type { ProgressState } from '../domain/progress.ts';
 
+export type ProgressOwner =
+  | { kind: 'user'; id: string }
+  | { kind: 'device'; id: string };
+
 export interface ProgressRecord {
-  userId: string;
+  ownerKind: 'user' | 'device';
+  ownerId: string;
   /** 每次成功写入 +1，用于双端并发写入的乐观锁 */
   revision: number;
   state: ProgressState;
   createdAt: string;
   updatedAt: string;
+  /** 设备进度合并到账号后记录 userId；账号进度为 null */
+  mergedUserId: string | null;
 }
 
 export interface SaveProgressInput {
-  userId: string;
+  owner: ProgressOwner;
   state: ProgressState;
   /**
    * undefined：无条件覆盖；
@@ -21,12 +28,16 @@ export interface SaveProgressInput {
 }
 
 /**
- * 数据访问层契约。服务层只依赖本接口，
- * 更换 MySQL/Redis/云数据库时新增一个实现并在 repositories/index.ts 注册即可。
+ * 数据访问层契约：账号进度与匿名设备进度共用。
+ * 更换 Postgres/MySQL 时新增一个实现并在 repositories/index.ts 注册即可。
  */
 export interface ProgressRepository {
-  get(userId: string): Promise<ProgressRecord | null>;
+  get(owner: ProgressOwner): Promise<ProgressRecord | null>;
   save(input: SaveProgressInput): Promise<ProgressRecord>;
-  /** 注销账号时删除该用户全部进度 */
+  /** 注销账号时删除账号进度与已合并到该账号的设备进度 */
   deleteByUserId(userId: string): Promise<void>;
+  deleteByDeviceId(deviceId: string): Promise<void>;
+  markDeviceMerged(deviceId: string, userId: string, at: string): Promise<void>;
+  /** 清理长期未更新的匿名进度 */
+  deleteDevicesUpdatedBefore(beforeIso: string): Promise<number>;
 }

@@ -1,541 +1,635 @@
-# letter 后端服务（apps/server）
+# letter 后端服务（v0.3.0）
 
-面向「微信小程序 + H5」双端的服务端：**手机号 + 短信验证码登录**、**角色与管理接口**、**每日免费额度**、**用户进度存取**、**内容下发**。
-以 team 仓库 `letter` 的章节/题目/文案模型为原型底子，但本目录是独立项目：不改动 `letter` 既有文件，也不新增仓库根级文件，可整体拷进 monorepo 的 `apps/server`。
+面向「微信小程序 + H5」双端的后端骨架：微信授权登录、每日免费额度、AI 剧本杀对局（生成剧本 / 主持人问答 / 指认复盘）、匿名与账号进度同步。
 
-## 0. 版本变化（v0.1 → v0.2）
+- 运行时零第三方依赖：Node 22 内置 `node:sqlite`、`fetch`、`node:test` 生态；本地无需构建，直接跑 TS。
+- 分层：`routes → controllers → services → repositories`，数据层提供 `memory / sqlite / postgres` 三套可替换实现。
+- 默认开发模式不触达外部服务：微信走 mock、AI 走 mock，`npm run smoke` 可在本机完整验收。
 
-| 变化 | 说明 |
-| --- | --- |
-| 新增账号体系 | `POST /api/auth/send-code`、`POST /api/auth/verify`、`GET/DELETE /api/me`、`POST /api/auth/logout` |
-| 新增角色 | `member` / `admin`；管理员接口强制校验 |
-| 新增每日额度 | `GET /api/quota`、`POST /api/quota/consume`，每用户每天 5 局（Asia/Shanghai 自然日） |
-| **破坏性变更** | 进度从「匿名 deviceId」改为「登录用户 user_id」，`/api/progress` 与 `/api/quota` 均需 `Authorization: Bearer <token>` |
-| 移除配置 | `AUTH_MODE`、`API_TOKEN` 已由账号会话取代 |
-| 新增必填密钥 | `AUTH_SECRET`、`PHONE_ENC_KEY`（`npm run gen:secrets` 生成） |
+> 本目录是独立新项目，不改动仓库根部 letter 原型（`index.html`、`robots.txt`）。
 
-v0.1 的匿名进度表会在首次启动时自动迁移：旧表改名为 `progress_legacy_anonymous` 保留数据，新表按 `user_id` 重建（不会自动归属到账号，如需保留请人工迁移）。
+---
 
-## 1. 技术选型
+## 1. 快速开始
 
-| 关注点 | 选择 | 理由 |
-| --- | --- | --- |
-| 运行时 | Node.js ≥ 22.18（验证 22.23.4） | 原生运行 TypeScript，**无构建步骤** |
-| HTTP | `node:http` + 手写极简路由 | 接口少，不引入框架；换框架只改 `src/http/` 与 `src/app.ts` |
-| 存储 | `node:sqlite`（默认）/ 进程内 Map | 零第三方依赖；SQLite 建表与迁移在代码内版本化 |
-| 加密 | `node:crypto`：AES-256-GCM + HMAC-SHA256 + SHA-256 | 手机号可逆加密、可查询哈希、验证码与令牌只存哈希 |
-| 依赖 | **运行时零依赖** | 产物不含 `node_modules`，`npm start` 直接可用 |
-
-## 2. 目录结构
-
-```
-apps/server
-├── .env.example                     环境变量样例（务必先生成两个密钥）
-├── .gitignore
-├── package.json                     无 dependencies；devDependencies 仅用于 typecheck
-├── tsconfig.json                    noEmit，仅类型检查
-├── README.md
-├── scripts
-│   ├── gen-secrets.mjs              生成 AUTH_SECRET / PHONE_ENC_KEY
-│   ├── set-role.mjs                 启动脚本方式指定/变更角色
-│   └── smoke.mjs                    冒烟测试（进程内启动 + 注入时钟 + 直读 SQLite 校验）
-└── src
-    ├── main.ts                      进程入口：配置校验、监听、优雅退出
-    ├── app.ts                       依赖装配 + 请求主流程（日志 → CORS → 路由 → 鉴权 → 控制器 → 错误出口）
-    ├── constants.ts
-    ├── config/index.ts              环境变量读取与校验（密钥强度、生产禁用 dev 短信等）
-    ├── security/crypto.ts           AES-GCM 手机号加解密、HMAC 哈希、验证码/令牌生成
-    ├── http
-    │   ├── context.ts               RequestContext（含 principal / clientIp）
-    │   ├── router.ts                路由表（404 / 405）
-    │   ├── auth.ts                  Bearer token → 会话解析
-    │   ├── guards.ts                requireUser / requireAdmin
-    │   ├── client-ip.ts             X-Forwarded-For（仅 TRUST_PROXY）
-    │   ├── cors.ts                  预检与白名单
-    │   ├── body.ts / json.ts        JSON 读取（类型、体积、对象校验）
-    │   └── response.ts
-    ├── routes                       auth / me / admin / quota / progress / health / content
-    ├── controllers                  参数解析与响应组装
-    ├── services
-    │   ├── auth.service.ts          发码、校验、建号、会话、注销、删号、用户列表
-    │   ├── quota.service.ts         每日额度状态与原子扣减
-    │   ├── progress.service.ts      进度校验与 revision 乐观锁
-    │   ├── content.service.ts       默认内容 / CONTENT_FILE 覆盖 + 校验 + 缓存
-    │   └── sms                      SmsSender 接口 + dev 适配器 + provider 占位
-    ├── repositories                 数据访问（可替换）
-    │   ├── *.repository.ts          4 个接口：user / verification-code / session / quota / progress
-    │   ├── sqlite/                  连接、user_version 迁移、各表实现
-    │   ├── memory/                  进程内实现（联调/测试）
-    │   └── index.ts                 createRepositories 装配点
-    ├── domain                       user / phone / session / quota / progress / content 模型与校验
-    ├── data/default-content.ts      内置默认内容（对应 letter 的 5 章 + 终章 + 彩蛋）
-    ├── errors                       AppError + 统一错误出口
-    └── utils                        logger（JSON Lines，密钥字段脱敏）、clock（可注入）、id
-```
-
-分层：`routes → controllers → services → repositories`，`domain` 被上层依赖，`http`/`errors` 为横切能力。
-
-## 3. 运行
+要求：Node.js >= 22.18（需要内置 `node:sqlite`）。
 
 ```bash
 cd apps/server
-npm run gen:secrets                 # 输出 AUTH_SECRET 与 PHONE_ENC_KEY
-cp .env.example .env                # 把上面两行填进 .env
-npm start                           # node --env-file-if-exists=.env src/main.ts
-npm run dev                         # 带 --watch
+npm install                  # 只装 devDependencies（typescript / @types/node）
+npm run gen:secrets          # 输出 AUTH_SECRET 与 WECHAT_ENC_KEY
+cp .env.example .env         # 把上面两行粘进 .env
+npm run dev                  # 默认 http://127.0.0.1:3000
+npm run smoke                # 29 项冒烟测试（进程内起服务 + 临时 SQLite）
+npm run typecheck            # tsc --noEmit
 ```
 
-- 缺密钥会直接启动失败并给出提示（不会用临时密钥加密后写库）。
-- 默认监听 `0.0.0.0:3000`，数据落在 `apps/server/data/progress.sqlite`。
-- 类型检查（可选，需一次性安装开发依赖）：`npm install && npm run typecheck`。
+不装依赖也能直接运行（仅 `typecheck` 需要 typescript）：
 
-## 4. 环境变量
+```bash
+AUTH_SECRET=... WECHAT_ENC_KEY=... node src/main.ts
+```
 
-| 变量 | 默认值 | 说明 |
+### 目录
+
+```
+apps/server
+├── package.json / tsconfig.json / .env.example / .gitignore
+├── README.md
+├── scripts
+│   ├── gen-secrets.mjs      # 生成 AUTH_SECRET / WECHAT_ENC_KEY
+│   ├── set-role.mjs         # 按 openid 设置 member / admin
+│   └── smoke.mjs            # 冒烟测试（零依赖，进程内起服务）
+└── src
+    ├── main.ts              # 启动、优雅退出、启动日志
+    ├── app.ts               # 装配依赖、路由表、请求主流程
+    ├── constants.ts         # 服务名与版本
+    ├── config/index.ts      # 环境变量读取与校验（含生产守卫）
+    ├── http/                # 路由、CORS、Body、鉴权入口、统一响应
+    ├── controllers/         # auth / me / admin / game / progress / quota / content / health
+    ├── routes/              # 路由声明（支持 /:id）
+    ├── services/
+    │   ├── auth.service.ts  # 微信登录、双令牌、注销冷静期
+    │   ├── game.service.ts  # 开局、提问、复盘、列表
+    │   ├── progress.service.ts
+    │   ├── quota.service.ts
+    │   ├── content.service.ts
+    │   ├── wechat/          # mock / real jscode2session
+    │   └── ai/              # themes、mock、OpenAI 兼容、安全过滤
+    ├── domain/              # user / session / script / progress / quota / content
+    ├── repositories/        # 接口 + memory / sqlite / postgres 实现
+    ├── security/crypto.ts   # AES-256-GCM、HMAC、令牌哈希
+    ├── errors/              # AppError 与统一错误出口
+    └── utils/               # clock / id / logger（脱敏）
+```
+
+---
+
+## 2. 环境变量
+
+| 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `NODE_ENV` | `development` | `production` 下禁止 `SMS_DRIVER=dev`（除非显式放开） |
-| `HOST` / `PORT` | `0.0.0.0` / `3000` | 监听地址与端口 |
-| `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error` |
-| `DATA_DIR` | `./data` | SQLite 目录 |
-| `STORE_DRIVER` | `sqlite` | `sqlite` / `memory` |
-| `STORE_FILE` | `<DATA_DIR>/progress.sqlite` | SQLite 文件路径 |
-| `CONTENT_FILE` | 空 | JSON 覆盖内置内容 |
-| `CORS_ORIGINS` | `*` | `*` 或逗号分隔白名单 |
-| `CORS_ALLOW_CREDENTIALS` | `false` | 为 true 时回显具体来源 |
+| `NODE_ENV` | `development` | `production` 会启用多项安全守卫 |
+| `HOST` / `PORT` | `0.0.0.0` / `3000` | 监听地址 |
+| `LOG_LEVEL` | `info` | `debug\|info\|warn\|error` |
+| `DATA_DIR` | `./data` | SQLite 与本地资产目录 |
+| `STORE_DRIVER` | `sqlite` | `memory`（重启清空）\| `sqlite` \| `postgres` |
+| `STORE_FILE` | `<DATA_DIR>/progress.sqlite` | SQLite 文件 |
+| `DATABASE_URL` | 空 | `STORE_DRIVER=postgres` 必填 |
+| `CONTENT_FILE` | 空 | 覆盖 `/api/content` 的 JSON 文件 |
+| `CORS_ORIGINS` | `*` | 逗号分隔白名单；**生产禁止 `*`** |
+| `CORS_ALLOW_CREDENTIALS` | `false` | 携带 Cookie 时不得回 `*` |
 | `CORS_MAX_AGE_SECONDS` | `600` | 预检缓存 |
-| `TRUST_PROXY` | `false` | 为 true 才读取 `X-Forwarded-For`（限频用） |
-| `AUTH_SECRET` | **必填** | ≥32 字符；手机号/验证码/IP 的 HMAC pepper |
-| `PHONE_ENC_KEY` | **必填** | 32 字节（base64 或 64 位 hex）；手机号 AES-256-GCM 密钥 |
-| `ALLOW_DEV_SMS_IN_PRODUCTION` | `false` | 生产环境允许 dev 短信（仅内测，验证码会进日志） |
-| `SMS_DRIVER` | `dev` | `dev`（打印验证码）/ `provider`（未接入，返回 503） |
-| `SMS_PROVIDER_ENDPOINT` / `SMS_PROVIDER_TOKEN` / `SMS_SIGN_NAME` / `SMS_TEMPLATE_ID` | 空 | provider 模式预留配置 |
-| `CODE_TTL_SECONDS` | `300` | 验证码有效期 |
-| `CODE_MAX_ATTEMPTS` | `5` | 单个验证码最大错误次数 |
-| `CODE_SEND_COOLDOWN_SECONDS` | `60` | 同手机号发送冷却 |
-| `CODE_MAX_PER_HOUR` | `5` | 同手机号每小时发送上限 |
-| `CODE_MAX_PER_IP_PER_HOUR` | `20` | 同 IP 每小时发送上限 |
-| `SESSION_TTL_SECONDS` | `2592000` | 会话有效期（30 天），使用中滑动续期 |
-| `SESSION_TOUCH_INTERVAL_SECONDS` | `3600` | 续期写入节流 |
-| `ADMIN_PHONES` | 空 | 管理员手机号白名单（逗号分隔），登录时自动升为 admin |
-| `DAILY_QUOTA_LIMIT` | `5` | 每用户每日免费局数 |
-| `ADMIN_UNLIMITED` | `true` | 管理员是否豁免每日额度 |
+| `TRUST_PROXY` | `false` | 开启后才读 `X-Forwarded-For` |
 | `MAX_BODY_BYTES` | `65536` | 请求体上限 |
+| `AUTH_SECRET` | 必填 | HMAC 密钥，≥32 字符 |
+| `WECHAT_ENC_KEY` | 必填 | openid/unionid 的 AES-256-GCM 密钥（32 字节 base64 或 64 位 hex） |
+| `WECHAT_DRIVER` | `mock` | `mock` \| `real` |
+| `WECHAT_APP_ID` / `WECHAT_APP_SECRET` | 空 | `real` 必填 |
+| `WECHAT_API_BASE_URL` | `https://api.weixin.qq.com` | 私有化代理可改 |
+| `WECHAT_TIMEOUT_MS` | `8000` | jscode2session 超时 |
+| `WECHAT_MOCK_FIXED_OPENID` | 空 | mock 模式固定 openid，本机联调方便 |
+| `ALLOW_MOCK_WECHAT_IN_PRODUCTION` | `false` | 生产显式允许 mock |
+| `AI_DRIVER` | `mock` | `mock` \| `openai` |
+| `AI_PRESET` | `deepseek` | `deepseek` \| `qwen` \| `local` \| `custom` |
+| `AI_BASE_URL` / `AI_API_KEY` / `AI_MODEL` | 预设 | OpenAI 兼容服务配置 |
+| `AI_TIMEOUT_MS` | `45000` | 单次调用超时 |
+| `AI_MAX_TOKENS` | `4096` | 生成剧本上限 |
+| `AI_TEMPERATURE` | `0.8` | 生成温度 |
+| `ALLOW_MOCK_AI_IN_PRODUCTION` | `false` | 生产显式允许 mock |
+| `ADMIN_OPENIDS` | 空 | 管理员 openid 白名单（明文，逗号分隔） |
+| `ACCESS_TOKEN_TTL_SECONDS` | `7200` | access 有效期（2 小时） |
+| `REFRESH_TOKEN_TTL_SECONDS` | `2592000` | refresh 有效期（30 天） |
+| `SESSION_TOUCH_INTERVAL_SECONDS` | `3600` | last_used_at 写入节流 |
+| `MAX_SESSIONS_PER_USER` | `3` | 同账号在线设备上限 |
+| `DAILY_QUOTA_LIMIT` | `5` | 每日免费局数（Asia/Shanghai 自然日） |
+| `ADMIN_UNLIMITED` | `true` | 管理员是否豁免额度 |
+| `GAME_MAX_ASKS` | `20` | 单局提问次数上限 |
+| `GAME_RETENTION_DAYS` | `180` | 对局保留天数 |
+| `DELETION_COOLING_DAYS` | `15` | 注销冷静期 |
 
-## 5. 接口
+AI 预设：
 
-统一成功响应 `{ "data": ... }`；错误响应：
+| preset | baseURL | model |
+| --- | --- | --- |
+| `deepseek` | `https://api.deepseek.com/v1` | `deepseek-chat` |
+| `qwen` | `https://dashscope.aliyuncs.com/compatible-mode/v1` | `qwen-plus` |
+| `local` | `http://127.0.0.1:8000/v1` | `local-model`（vLLM / Ollama 等） |
+| `custom` | 必填 `AI_BASE_URL` / `AI_MODEL` | — |
 
-```json
-{ "error": { "code": "CODE_INVALID", "message": "验证码不正确", "requestId": "…", "details": { "remainingAttempts": 2 } } }
-```
+---
 
-除 `/api/health`、`/api/content`、`/api/auth/send-code`、`/api/auth/verify` 外，所有接口都需要：
+## 3. 接口总览
 
-```
-Authorization: Bearer <token>
-```
+通用约定：
 
-响应头统一带 `X-Request-Id` 与 `Cache-Control: no-store`。
-
-### 5.1 认证
-
-#### `POST /api/auth/send-code`
-
-```json
-{ "phone": "13800000000" }
-```
-
-```json
-{ "data": { "expiresInSeconds": 300, "resendAfterSeconds": 60, "devCode": "123456" } }
-```
-
-- `devCode` 仅在 `SMS_DRIVER=dev` 且非 production 时返回；provider 模式不返回。
-- 同一手机号同一时刻只有最新一条验证码有效（发新码会作废旧码）。
-- 触发限频返回 `429 RATE_LIMITED`，`details.scope` 为 `cooldown` / `phone_hour` / `ip_hour`，并带 `Retry-After`。
-
-#### `POST /api/auth/verify`
-
-```json
-{ "phone": "13800000000", "code": "123456" }
-```
+- 前缀 `/api`，请求与响应均为 JSON；成功统一 `{ "data": ... }`。
+- 鉴权：`Authorization: Bearer <accessToken>`。access 过期返回 `401 SESSION_EXPIRED`，客户端用 `POST /api/auth/refresh` 换新令牌。
+- 匿名进度：不带 Bearer 时用 `X-Device-Id` 头（1–128 字符）。
+- 错误统一：
 
 ```json
 {
-  "data": {
-    "token": "…",
-    "expiresAt": "2027-01-16T02:00:00.000Z",
-    "isNewUser": true,
-    "user": { "id": "…", "nickname": null, "role": "member", "phoneMasked": "138****0000",
-              "createdAt": "…", "lastLoginAt": "…" }
+  "error": {
+    "code": "DAILY_LIMIT_REACHED",
+    "message": "今日免费局数已用完，明天再来",
+    "requestId": "0f3c...",
+    "details": { "limit": 5, "used": 5, "remaining": 0, "resetAt": "2026-12-17T16:00:00.000Z" }
   }
 }
 ```
 
-- 首次登录自动建号；`ADMIN_PHONES` 命中的手机号角色为 `admin`。
-- 验证码一次性；错误次数达到上限返回 `429 CODE_ATTEMPTS_EXCEEDED`；过期返回 `400 CODE_EXPIRED`。
-- 会话为**不透明随机 token**（32 字节），服务端只存 SHA-256。
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/health` | 公开 | 健康检查（store / wechat / ai 驱动） |
+| GET | `/api/content` | 公开 | letter 章节内容 |
+| GET | `/api/themes` | 公开 | 预设题材与可选风格 |
+| POST | `/api/auth/wechat` | 公开 | 微信 code 登录，签发双令牌 |
+| POST | `/api/auth/refresh` | 公开 | 刷新令牌（轮换） |
+| POST | `/api/auth/logout` | Bearer | 退出当前设备 |
+| GET | `/api/me` | Bearer | 当前账号 |
+| DELETE | `/api/me` | Bearer | 申请注销（15 天冷静期） |
+| GET | `/api/admin/users` | Bearer + admin | 用户列表 |
+| GET | `/api/quota` | Bearer | 今日额度 |
+| POST | `/api/quota/consume` | Bearer | 手动扣一次额度（旧前端兼容；新前端用开局接口） |
+| POST | `/api/games` | Bearer | 开局：扣额度 + AI 生成剧本 |
+| GET | `/api/games` | Bearer | 对局列表（保留 180 天） |
+| GET | `/api/games/:id` | Bearer | 对局详情（不含真相） |
+| POST | `/api/games/:id/ask` | Bearer | 向主持人/NPC 提问 |
+| POST | `/api/games/:id/finish` | Bearer | 指认 + 复盘（返回真相） |
+| GET / PUT | `/api/progress` | Bearer 或 `X-Device-Id` | 读/写进度 |
+| POST | `/api/progress/merge` | Bearer | 把设备进度合并到账号 |
 
-#### `GET /api/me`
+### 3.1 微信登录
 
-返回当前用户（不含手机号明文，仅 `phoneMasked`）。
-
-#### `DELETE /api/me`
-
-注销账号，删除该用户的进度、额度记录、全部会话、验证码与用户行，返回 `204`。不可恢复。
-
-#### `POST /api/auth/logout`
-
-吊销当前会话，返回 `204`。
-
-### 5.2 每日额度
-
-#### `GET /api/quota`
-
-```json
-{ "data": { "limit": 5, "used": 2, "remaining": 3, "resetAt": "2026-12-17T16:00:00.000Z",
-            "date": "2026-12-17", "unlimited": false } }
-```
-
-#### `POST /api/quota/consume`
-
-开局前调用，原子扣减一次。成功返回同上并额外带 `"consumed": true`。
-
-超限返回 `429 DAILY_LIMIT_REACHED`：
+`POST /api/auth/wechat`
 
 ```json
-{ "error": { "code": "DAILY_LIMIT_REACHED", "message": "今日免费局数已用完，明天再来", "requestId": "…",
-             "details": { "limit": 5, "used": 5, "remaining": 0, "resetAt": "2026-12-17T16:00:00.000Z" } } }
+{
+  "code": "wx.login 返回的 code",
+  "platform": "miniapp",
+  "deviceId": "客户端生成的设备标识",
+  "deviceName": "iPhone 15",
+  "nickname": "可选",
+  "avatarUrl": "可选"
+}
 ```
 
-- 自然日按 **Asia/Shanghai** 计算（中国无夏令时，固定 +08:00），`resetAt` 为次日 00:00 的 UTC 时间。
-- 扣减由一条带条件的 SQL（`ON CONFLICT … WHERE used < limit RETURNING`）完成，并发下不会超过上限。
-- `ADMIN_UNLIMITED=true` 时管理员调用不受限（不写用量），响应 `unlimited: true`。
+`platform` 仅 `miniapp | h5`；`code` 必填。mock 模式下：
 
-### 5.3 进度
+- `code: "mock:admin"` → openid `mock-admin`（配合 `ADMIN_OPENIDS=mock-admin` 验证管理员）；
+- 其余 code → `mock-<platform>-<sha256(code) 前 16 位>`，同一个 code 反复登录得到同一账号；
+- 配置 `WECHAT_MOCK_FIXED_OPENID` 后所有 code 都落到同一个 openid。
 
-- `GET /api/progress` → `{ userId, revision, state, updatedAt }`，无存档时 `revision: 0, state: null`
-- `PUT /api/progress` → `{ baseRevision?, state }`，全量覆盖；`revision` 每次 +1，`baseRevision` 不匹配返回 `409 PROGRESS_CONFLICT`
+响应 `200`：
 
-`state` 结构：`{ chapter, solved[], jigsaw: { size, order } | null, jigsawChapter, muted }`，章节 id 以 `/api/content` 下发为准。
+```json
+{
+  "data": {
+    "tokenType": "Bearer",
+    "accessToken": "…",
+    "refreshToken": "…",
+    "accessExpiresAt": "2026-12-17T04:00:00.000Z",
+    "refreshExpiresAt": "2027-01-16T02:00:00.000Z",
+    "isNewUser": true,
+    "user": {
+      "id": "uuid",
+      "nickname": null,
+      "avatarUrl": null,
+      "role": "member",
+      "status": "active",
+      "openidMasked": "mock****0392",
+      "createdAt": "…",
+      "lastLoginAt": "…",
+      "deletionScheduledAt": null
+    },
+    "session": { "id": "uuid", "deviceId": "device-a", "platform": "h5" },
+    "progress": { "merged": false, "revision": 0 }
+  }
+}
+```
 
-### 5.4 管理与内容
+行为：
 
-- `GET /api/admin/users?limit=20&offset=0`（仅 admin）：`{ total, limit, offset, items[] }`，手机号仅掩码。
-- `GET /api/content`：章节/题目/文案/终章/彩蛋，结构见第 7 节。
-- `GET /api/health`：`{ status, service, version, env, uptimeSeconds, store, sms, time }`。
+- 首次登录自动建号；`ADMIN_OPENIDS` 命中的 openid 自动提升为 `admin`。
+- 同账号活跃会话超过 `MAX_SESSIONS_PER_USER` 时，踢掉最久未使用的一台（响应不返回被踢列表，服务端记日志）。
+- 带 `deviceId` 且该设备有匿名进度时，登录即自动合并（`progress.merged=true`）。
+- 冷静期内登录会自动撤销注销并恢复 `active`。
+- 失败：`400 VALIDATION_FAILED`、`401 WECHAT_CODE_INVALID`、`503 WECHAT_UNAVAILABLE`、`403 FORBIDDEN`（封禁）。
 
-### 5.5 错误码
+### 3.2 刷新令牌
+
+`POST /api/auth/refresh`
+
+```json
+{ "refreshToken": "…" }
+```
+
+响应 `200`：与登录相同的令牌字段 + `user` + `session`。
+
+- 每次刷新都会轮换 access 与 refresh；旧 access 立即失效。
+- 旧 refresh 再次使用视为重放：吊销该轮换族全部会话，返回 `401 SESSION_EXPIRED`。
+- refresh 过期、会话被吊销、账号不存在 → `401 SESSION_EXPIRED`。
+
+### 3.3 退出 / 当前账号 / 注销
+
+- `POST /api/auth/logout`：吊销当前 access 所属会话，`204`。
+- `GET /api/me`：返回 `PublicUser`（结构同登录响应里的 `user`）。
+- `DELETE /api/me`：进入冷静期，`202`：
+
+```json
+{
+  "data": {
+    "status": "pending_deletion",
+    "requestedAt": "2026-12-17T02:00:00.000Z",
+    "scheduledAt": "2027-01-01T02:00:00.000Z",
+    "coolingDays": 15
+  }
+}
+```
+
+冷静期内重新登录即撤销；到期后服务端在下次登录/启动时物理删除账号、进度、额度、对局、会话。
+
+### 3.4 题材
+
+`GET /api/themes`
+
+```json
+{
+  "data": {
+    "themes": [
+      {
+        "id": "mansion",
+        "name": "民国宅邸",
+        "description": "雨夜的老宅、失踪的家主与各怀心事的宾客。",
+        "styles": ["本格推理", "情感沉浸", "轻喜剧", "暗黑悬疑"]
+      }
+    ],
+    "stylesHint": "每个题材的 styles 即该题材可选风格，需与 theme 一起提交"
+  }
+}
+```
+
+### 3.5 开局
+
+`POST /api/games`
+
+```json
+{ "theme": "mansion", "style": "本格推理" }
+```
+
+响应 `201`：`GameDetailView`
+
+```json
+{
+  "data": {
+    "id": "uuid",
+    "theme": "mansion",
+    "style": "本格推理",
+    "title": "民国宅邸·未寄出的请柬",
+    "status": "active",
+    "askCount": 0,
+    "askLimit": 20,
+    "createdAt": "…",
+    "finishedAt": null,
+    "expiresAt": "…",
+    "updatedAt": "…",
+    "script": {
+      "schemaVersion": 1,
+      "title": "…",
+      "logline": "…",
+      "theme": "mansion",
+      "style": "本格推理",
+      "player": { "name": "你", "role": "…", "background": "…", "goal": "…" },
+      "npcs": [{ "id": "npc-1", "name": "沈知微", "identity": "…", "personality": "…", "publicGoal": "…" }],
+      "acts": [{ "id": 1, "title": "序幕·相聚", "scene": "…", "narration": "…", "objectives": ["…"], "clueIds": ["clue-1"], "dialogues": [{ "npcId": "npc-1", "line": "…" }] }],
+      "clues": [{ "id": "clue-1", "name": "…", "description": "…", "actId": 1, "isKey": true }],
+      "gm": { "tone": "…", "rules": ["…"], "hintLadder": ["…"] },
+      "contentRating": "teen"
+    },
+    "messages": [],
+    "accusation": null,
+    "review": null
+  }
+}
+```
+
+- **下发内容不含 `truth` 与 NPC `secret`**（只存在服务端）。
+- 扣额度成功后才调用 AI；AI 失败会退回额度并返回 `502 SCRIPT_INVALID / SCRIPT_GENERATION_FAILED` 或 `503 AI_UNAVAILABLE`。
+- 额度用尽：`429 DAILY_LIMIT_REACHED`，`details` 含 `limit / used / remaining / resetAt`，并带 `Retry-After`。
+
+### 3.6 对局读取与列表
+
+- `GET /api/games/:id`：返回 `GameDetailView`（`status` 变为 `finished` 后 `review` 有值）。
+- `GET /api/games?limit=20&offset=0`：
+
+```json
+{
+  "data": {
+    "total": 5,
+    "limit": 20,
+    "offset": 0,
+    "retentionDays": 180,
+    "items": [
+      { "id": "…", "theme": "mansion", "style": "本格推理", "title": "…", "status": "active", "askCount": 2, "askLimit": 20, "createdAt": "…", "finishedAt": null, "expiresAt": "…" }
+    ]
+  }
+}
+```
+
+- 不存在、属于他人、超过保留期统一 `404 GAME_NOT_FOUND`（不泄露存在性）。
+
+### 3.7 提问
+
+`POST /api/games/:id/ask`
+
+```json
+{ "question": "案发时你在哪里？", "actId": 2 }
+```
+
+`actId` 可选（1–5，默认 1）。响应：
+
+```json
+{ "data": { "answer": "（沈知微）……", "actId": 2, "askCount": 1, "remainingAsks": 19 } }
+```
+
+- 主持人被要求不剧透、不替玩家推理；服务端再做敏感词与防剧透兜底。
+- 敏感内容：`400 CONTENT_BLOCKED`。
+- 超过 `GAME_MAX_ASKS`：`429 ASK_LIMIT_REACHED`；对局已结束：`409 GAME_FINISHED`。
+- 提问与回答都会保存到 `game_messages`，随对局到期清理。
+
+### 3.8 指认与复盘
+
+`POST /api/games/:id/finish`
+
+```json
+{ "culpritId": "npc-2", "reasoning": "他的时间线对不上" }
+```
+
+响应：
+
+```json
+{
+  "data": {
+    "review": {
+      "isCorrect": true,
+      "score": 100,
+      "culprit": { "id": "npc-2", "name": "陆停舟", "identity": "…" },
+      "truth": { "culpritId": "npc-2", "motive": "…", "method": "…", "timeline": ["…"], "keyClueIds": ["clue-2"] },
+      "keyClues": [{ "id": "clue-2", "name": "停摆的怀表", "description": "…" }],
+      "summary": "指认正确。…"
+    },
+    "game": { "id": "…", "status": "finished", "review": { "…": "同上" }, "script": { "…": "不含 truth" } }
+  }
+}
+```
+
+- 复盘以剧本 `truth` 为唯一依据生成，不额外调用 AI，保证结束后一定有确定答案。
+- 重复结束、结束后再提问：`409 GAME_FINISHED`；`culpritId` 不属于本局 NPC：`400 VALIDATION_FAILED`。
+
+### 3.9 额度
+
+- `GET /api/quota`：
+
+```json
+{
+  "data": {
+    "limit": 5,
+    "used": 2,
+    "remaining": 3,
+    "resetAt": "2026-12-17T16:00:00.000Z",
+    "date": "2026-12-17",
+    "unlimited": false
+  }
+}
+```
+
+- 按 Asia/Shanghai 自然日统计；`resetAt` 为次日 00:00（+08:00）对应的 UTC 时间。
+- 扣减在数据层是单语句原子操作（SQLite `ON CONFLICT ... WHERE used < limit` / Postgres 同构），并发下不会超过上限；生成失败会退款。
+- 管理员且 `ADMIN_UNLIMITED=true` 时不落额度记录，`unlimited=true`。
+- `POST /api/quota/consume` 为旧前端保留的手动扣减入口，新前端请直接调用 `POST /api/games`，避免重复扣减。
+
+### 3.10 进度
+
+- `GET/PUT /api/progress`：登录用户读写账号进度；未登录必须带 `X-Device-Id` 写匿名进度，否则 `401 UNAUTHORIZED`。
+- 请求体（PUT）：`{ "state": {...}, "baseRevision": 3 }`；`baseRevision` 可选，用于乐观锁。
+- 响应：
+
+```json
+{
+  "data": {
+    "owner": "user",
+    "ownerId": "uuid",
+    "revision": 4,
+    "state": { "chapter": 3, "solved": [1, 2], "jigsaw": null, "jigsawChapter": 3, "muted": false },
+    "updatedAt": "…"
+  }
+}
+```
+
+- `baseRevision` 不匹配：`409 PROGRESS_CONFLICT`，`details.currentRevision` 给出服务端版本。
+- `POST /api/progress/merge`：body 或 `X-Device-Id` 提供 `deviceId`；合并规则：章节更靠后优先、同章节取 `updatedAt` 较新者、`solved` 取并集、拼图与静音跟随较新一份。已合并过的设备返回 `merged=false, reason="already-merged"`。
+
+### 3.11 管理
+
+`GET /api/admin/users?limit=20&offset=0`（仅 admin）：
+
+```json
+{ "data": { "total": 12, "limit": 20, "offset": 0, "items": [ { "id": "…", "role": "member", "status": "active", "openidMasked": "mock****0392", "…": "…" } ] } }
+```
+
+非管理员 `403 FORBIDDEN`；单页最多 100。
+
+### 3.12 健康检查
+
+`GET /api/health`：
+
+```json
+{
+  "data": {
+    "status": "ok",
+    "service": "letter-server",
+    "version": "0.3.0",
+    "env": "development",
+    "uptimeSeconds": 12,
+    "store": "sqlite",
+    "wechat": "mock",
+    "ai": { "driver": "mock", "preset": "deepseek", "model": "deepseek-chat" },
+    "time": "…"
+  }
+}
+```
+
+### 3.13 错误码
 
 | HTTP | code | 场景 |
 | --- | --- | --- |
-| 400 | `VALIDATION_FAILED` | 手机号/验证码/进度/参数不合法，`details` 指出字段 |
-| 400 | `INVALID_JSON` | 请求体非法 JSON |
-| 400 | `CODE_INVALID` | 验证码错误、已使用或不存在 |
-| 400 | `CODE_EXPIRED` | 验证码过期 |
-| 401 | `UNAUTHORIZED` | 未登录 / token 无效 / 已注销 / 已登出 |
-| 401 | `SESSION_EXPIRED` | 会话过期 |
-| 403 | `FORBIDDEN` | 非管理员访问管理接口 |
-| 403 | `FORBIDDEN_ORIGIN` | Origin 不在 CORS 白名单 |
-| 404 | `NOT_FOUND` / `USER_NOT_FOUND` | 路径或用户不存在 |
-| 405 | `METHOD_NOT_ALLOWED` | 方法不支持（带 `Allow`） |
-| 409 | `PROGRESS_CONFLICT` | `baseRevision` 与当前 revision 不一致 |
-| 413 / 415 | `PAYLOAD_TOO_LARGE` / `UNSUPPORTED_MEDIA_TYPE` | 请求体限制 |
-| 429 | `RATE_LIMITED` | 发码限频（`details.scope`） |
-| 429 | `CODE_ATTEMPTS_EXCEEDED` | 验证码错误次数超限 |
-| 429 | `DAILY_LIMIT_REACHED` | 当日额度用完（带 `limit/used/remaining/resetAt`） |
-| 500 | `CONTENT_INVALID` | 内容配置读取/校验失败 |
-| 503 | `SMS_UNAVAILABLE` | provider 短信尚未接入 |
-| 500 | `INTERNAL_ERROR` | 未预期异常（堆栈只进日志） |
+| 400 | `VALIDATION_FAILED` | 参数缺失/越界、题材或风格不在预设 |
+| 400 | `INVALID_JSON` | 请求体不是合法 JSON |
+| 400 | `CONTENT_BLOCKED` | 输入或生成内容命中安全词 |
+| 401 | `UNAUTHORIZED` | 缺少/无效令牌 |
+| 401 | `SESSION_EXPIRED` | access 过期或 refresh 失效，需重新登录 |
+| 401 | `WECHAT_CODE_INVALID` | code 无效/已使用 |
+| 403 | `FORBIDDEN` | 非管理员、账号被封禁 |
+| 403 | `FORBIDDEN_ORIGIN` | 来源不在 CORS 白名单 |
+| 404 | `GAME_NOT_FOUND` | 对局不存在/不属于自己/过期 |
+| 404 | `USER_NOT_FOUND` | 账号不存在 |
+| 404 | `NOT_FOUND` | 路由不存在 |
+| 405 | `METHOD_NOT_ALLOWED` | 路径存在但方法不支持 |
+| 409 | `GAME_FINISHED` | 对局已结束 |
+| 409 | `PROGRESS_CONFLICT` | 进度版本冲突 |
+| 413 | `PAYLOAD_TOO_LARGE` | 请求体超限 |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | 非 application/json |
+| 429 | `DAILY_LIMIT_REACHED` | 今日额度用尽 |
+| 429 | `ASK_LIMIT_REACHED` | 单局提问用尽 |
+| 429 | `RATE_LIMITED` | 通用限流（预留） |
+| 500 | `INTERNAL_ERROR` | 未预期异常（不返回堆栈） |
+| 502 | `SCRIPT_INVALID` / `SCRIPT_GENERATION_FAILED` | 剧本结构不合法/生成失败 |
+| 503 | `AI_UNAVAILABLE` | AI 服务不可用/超时/429 |
+| 503 | `WECHAT_UNAVAILABLE` | 微信接口不可用 |
 
-## 6. 数据模型与加密
+---
 
-### 6.1 表结构
+## 4. 数据模型
 
-| 表 | 关键字段 | 说明 |
-| --- | --- | --- |
-| `users` | `id`, `phone_hash`(UNIQUE), `phone_enc`, `nickname`, `role`, `created_at`, `last_login_at` | 手机号密文 + HMAC 哈希双写 |
-| `verification_codes` | `id`, `phone_hash`, `code_hash`, `ip_hash`, `attempts`, `max_attempts`, `expires_at`, `consumed_at`, `created_at` | 验证码只存哈希 |
-| `sessions` | `id`, `user_id`(FK), `token_hash`(UNIQUE), `created_at`, `last_used_at`, `expires_at`, `revoked_at` | 令牌只存 SHA-256 |
-| `daily_quota` | `user_id`(FK), `quota_date`, `used`, `created_at`, `updated_at`，主键 `(user_id, quota_date)` | 按自然日计次 |
-| `progress` | `user_id`(PK, FK), `revision`, `state_json`, `created_at`, `updated_at` | 一人一份进度 |
+SQLite DDL 见 `src/repositories/sqlite/sqlite-database.ts`，Postgres 等价 DDL 见 `src/repositories/postgres/postgres-database.ts`（启动时自动建表）。
 
-SQLite 实际 DDL 见 [sqlite-database.ts](file:///workspace/letter-7t05qc2l/apps/server/src/repositories/sqlite/sqlite-database.ts)。
+| 表 | 主键 | 关键字段 / 索引 | 说明 |
+| --- | --- | --- | --- |
+| `users` | `id` | `openid_hash` UNIQUE、`unionid_hash` UNIQUE、(status, deletion_scheduled_at) | 微信账号；openid/unionid 密文 + HMAC |
+| `sessions` | `id` | `access_hash` UNIQUE、`refresh_hash` UNIQUE、`family_id`、(user_id, revoked_at)、refresh_expires_at | 双令牌；`previous_refresh_hash` 用于重放检测 |
+| `daily_quota` | (user_id, quota_date) | quota_date | 每日已用局数 |
+| `progress` | `user_id` | revision | 账号进度（letter 的 state JSON） |
+| `device_progress` | `device_id` | (updated_at)、(merged_user_id) | 匿名进度，合并后标记归属 |
+| `games` | `id` | (user_id, created_at DESC)、expires_at | 剧本包 + 状态 + 指认/复盘 |
+| `game_messages` | `id` | (game_id, created_at) | 提问与主持人回答 |
 
-### 6.2 加密与隐私
+### 4.1 加密与哈希
 
-| 数据 | 存储方式 | 说明 |
-| --- | --- | --- |
-| 手机号 | `phone_enc`：AES-256-GCM，格式 `v1.<iv>.<tag>.<cipher>`（base64） | 密钥仅来自 `PHONE_ENC_KEY`，不落库 |
-| 手机号查询 | `phone_hash`：`HMAC-SHA256(AUTH_SECRET, "phone:"+号码)` | 唯一索引与查找，不可逆 |
-| 验证码 | `code_hash`：`HMAC-SHA256(AUTH_SECRET, "code:"+phoneHash+":"+code)` | 加 pepper，避免 6 位数字被离线穷举 |
-| 会话 token | `token_hash`：`SHA-256(token)` | 明文只在登录响应出现一次 |
-| 客户端 IP | `ip_hash`：HMAC | 仅用于发码限频 |
+- `openid` / `unionid`：AES-256-GCM，存储格式 `v1.<iv>.<tag>.<cipher>`；密钥 `WECHAT_ENC_KEY` 只存在进程内存。
+- `openid_hash` / `unionid_hash`：HMAC-SHA256（`AUTH_SECRET`），用于唯一索引与查询，不可逆。
+- access / refresh token：SHA-256 只存哈希，明文只在登录/刷新响应出现一次。
+- 日志：`logger` 对 `authorization/token/openid/unionid/apiKey/secret` 等键统一脱敏；错误信息不拼接用户标识。
+- 数据库检查：冒烟测试直接读取 SQLite 文件字节，确认其中不存在 openid 明文。
 
-- 日志：请求日志只记 `method/path/status/duration/userId`；`logger.ts` 对 `authorization/token/phone/phoneEnc` 等键自动脱敏。
-- 报错：`AppError.message` 会返回客户端，代码中不拼接手机号/验证码/令牌。
-- 唯一例外是开发模式：`SMS_DRIVER=dev` 会把验证码打印到日志并在响应里返回 `devCode`；`NODE_ENV=production` 时该组合会**直接启动失败**。
-- 会话续期：请求间隔超过 `SESSION_TOUCH_INTERVAL_SECONDS` 时，把 `expires_at` 顺延为 `now + SESSION_TTL_SECONDS`（滑动窗口，写入有节流）。没有独立 refresh token，登出/删号即吊销。
+### 4.2 SQLite 与迁移
 
-## 7. 内容模型
+- `PRAGMA user_version` 管理版本，当前为 2；v1 手机号表在迁移时改名为 `<table>_v1_legacy_phone` 保留（不参与运行）。
+- 缺失列（如 `previous_refresh_hash`）在启动时幂等补列。
+- Postgres：`npm install pg` 后设置 `STORE_DRIVER=postgres` 与 `DATABASE_URL`；首次启动自动建表。生产建议把 DDL 交给 migrations 工具（如 node-pg-migrate）管理。
 
-`GET /api/content` 返回：
+### 4.3 数据保留
 
-```ts
-interface LetterContent {
-  meta: { title; her; me; version; locale };
-  intro: { lines[]; startNew; startResume; tipNew; tipResume /* {n} */ };
-  copy: { lockWrong[]; quizWrong[]; hintEmpty };
-  chapters: Chapter[];   // id 从 1 起、不重复
-  finalLetter: string;   // {her} / {me} 占位
-  egg: string;
-}
-type Chapter =
-  | { id; name; kind: 'lock';   intro; hints[]; letter; prompt; pin /* 4–8 位数字 */ }
-  | { id; name; kind: 'quiz';   intro; hints[]; letter; questions: { q; options[]; answer }[] }
-  | { id; name; kind: 'jigsaw'; intro; hints[]; letter; gridSize /* 2–6 */; imageUrl: string | null };
-```
+| 数据 | 保留 |
+| --- | --- |
+| 对局与消息 | 180 天（`GAME_RETENTION_DAYS`）；启动时清理，读取时按 `expiresAt` 判定 |
+| 已注销账号 | 15 天冷静期（`DELETION_COOLING_DAYS`），到期物理删除 |
+| 会话 | access 2 小时 / refresh 30 天，或主动登出、被设备上限踢出 |
+| 匿名进度 | 合并后保留供回看；可通过 `deleteByUserId` 随注销清理 |
 
-与 `letter` 原型 `CONFIG` 的对应：`title/her/me`、`intro.*`、`copy.*`、`chapters[].id/name/kind/intro/hints/letter`、`pin`+`prompt`、`questions[]`、`finalLetter`、`egg` 一一对应；`jigsawImage`（434KB Base64）改为 `gridSize + imageUrl`，默认 `null` 由前端占位，避免私密照片进仓库。
+---
 
-修改内容两种方式：改 `src/data/default-content.ts`，或 `CONTENT_FILE=/path/content.json`（推荐，私密文案不入库）。
+## 5. 微信登录接入
 
-## 8. 替换数据层 / 迁移到 Postgres / MySQL
+真实模式（`WECHAT_DRIVER=real`）：
 
-### 8.1 替换方式
+1. 小程序端 `wx.login()` 或 H5 公众号授权拿到 `code`；
+2. 服务端 `GET https://api.weixin.qq.com/sns/jscode2session?appid=&secret=&js_code=&grant_type=authorization_code`；
+3. 取 `openid` / `unionid` / `session_key`（`session_key` 当前不使用、不落库）；
+4. `errcode !== 0` → `401 WECHAT_CODE_INVALID`（只回传 `errcode`，不回传 `errmsg` 与 secret）。
 
-5 个接口在 `src/repositories/*.repository.ts`：`UserRepository`、`VerificationCodeRepository`、`SessionRepository`、`QuotaRepository`、`ProgressRepository`。新增实现后在 [repositories/index.ts](file:///workspace/letter-7t05qc2l/apps/server/src/repositories/index.ts) 的 `createRepositories` 里按 `STORE_DRIVER` 分发，业务代码无需改动。
+排障：
 
-### 8.2 Postgres（建议生产）
+- mock 下固定账号：`WECHAT_MOCK_FIXED_OPENID=dev-user`；
+- 管理员：`ADMIN_OPENIDS=mock-admin`（或真实 openid），或运行 `npm run set-role -- <openid> admin`。
 
-```sql
-CREATE TABLE users (
-  id UUID PRIMARY KEY,
-  phone_hash CHAR(64) NOT NULL UNIQUE,
-  phone_enc TEXT NOT NULL,
-  nickname TEXT,
-  role TEXT NOT NULL CHECK (role IN ('member','admin')),
-  created_at TIMESTAMPTZ NOT NULL,
-  last_login_at TIMESTAMPTZ
-);
-CREATE INDEX idx_users_created_at ON users (created_at);
+---
 
-CREATE TABLE verification_codes (
-  id UUID PRIMARY KEY,
-  phone_hash CHAR(64) NOT NULL,
-  code_hash CHAR(64) NOT NULL,
-  ip_hash CHAR(64),
-  attempts INTEGER NOT NULL DEFAULT 0,
-  max_attempts INTEGER NOT NULL,
-  expires_at TIMESTAMPTZ NOT NULL,
-  consumed_at TIMESTAMPTZ,
-  created_at TIMESTAMPTZ NOT NULL
-);
-CREATE INDEX idx_codes_phone_created ON verification_codes (phone_hash, created_at DESC);
-CREATE INDEX idx_codes_ip_created ON verification_codes (ip_hash, created_at DESC);
+## 6. AI 接入
 
-CREATE TABLE sessions (
-  id UUID PRIMARY KEY,
-  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  token_hash CHAR(64) NOT NULL UNIQUE,
-  created_at TIMESTAMPTZ NOT NULL,
-  last_used_at TIMESTAMPTZ NOT NULL,
-  expires_at TIMESTAMPTZ NOT NULL,
-  revoked_at TIMESTAMPTZ
-);
-CREATE INDEX idx_sessions_user ON sessions (user_id);
+### 6.1 适配器
 
-CREATE TABLE daily_quota (
-  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  quota_date DATE NOT NULL,
-  used INTEGER NOT NULL DEFAULT 0,
-  created_at TIMESTAMPTZ NOT NULL,
-  updated_at TIMESTAMPTZ NOT NULL,
-  PRIMARY KEY (user_id, quota_date)
-);
+`src/services/ai/`：
 
-CREATE TABLE progress (
-  user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-  revision INTEGER NOT NULL DEFAULT 1,
-  state_json JSONB NOT NULL,
-  created_at TIMESTAMPTZ NOT NULL,
-  updated_at TIMESTAMPTZ NOT NULL
-);
-```
+- `themes.ts`：6 个预设题材与风格，题材 id 也是提示词边界，避免自由输入注入。
+- `mock-ai.provider.ts`：返回结构固定的剧本与回答，供本地与冒烟测试使用。
+- `openai-ai.provider.ts`：OpenAI 兼容 `POST {AI_BASE_URL}/chat/completions`；剧本要求 `response_format=json_object`（`local` 预设不强制），JSON 解析失败会重试一次并追加“只输出 JSON”的修复指令。
+- `safety.ts` + `SafeAiProvider`：敏感词拒绝、防剧透兜底（回答中出现“凶手是/真相是”且包含真凶姓名时替换为主持人式引导语）。
 
-额度原子扣减（与 SQLite 语义一致，返回 0 行即超限）：
+### 6.2 剧本契约
 
-```sql
-INSERT INTO daily_quota (user_id, quota_date, used, created_at, updated_at)
-VALUES ($1, $2, 1, now(), now())
-ON CONFLICT (user_id, quota_date) DO UPDATE
-  SET used = daily_quota.used + 1, updated_at = now()
-  WHERE daily_quota.used < $3
-RETURNING user_id, quota_date, used;
-```
+服务端用 `domain/script.ts` 做严格校验（`parseScriptPack`）：
 
-### 8.3 MySQL 8
+- `npcs` 恰好 3 个（id `npc-1..3`）；
+- `acts` 恰好 5 幕（id 1–5），`clueIds` 必须引用存在的线索；
+- `clues` 至少 5 条，`actId` 在 1–5；
+- `truth.culpritId` 必须是 NPC；`truth.keyClueIds` 必须存在；
+- `gm` 含 tone / rules / hintLadder；`contentRating` 为 `all|teen|mature`；
+- `theme` / `style` 必须与请求一致。
 
-```sql
-CREATE TABLE users (
-  id CHAR(36) PRIMARY KEY,
-  phone_hash CHAR(64) NOT NULL,
-  phone_enc TEXT NOT NULL,
-  nickname VARCHAR(64) NULL,
-  role ENUM('member','admin') NOT NULL,
-  created_at DATETIME(3) NOT NULL,
-  last_login_at DATETIME(3) NULL,
-  UNIQUE KEY uk_users_phone_hash (phone_hash),
-  KEY idx_users_created_at (created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+不合法 → `502 SCRIPT_INVALID`，`details.issues` 最多 20 条；对玩家扣掉的额度自动退回。
 
-CREATE TABLE verification_codes (
-  id CHAR(36) PRIMARY KEY,
-  phone_hash CHAR(64) NOT NULL,
-  code_hash CHAR(64) NOT NULL,
-  ip_hash CHAR(64) NULL,
-  attempts INT NOT NULL DEFAULT 0,
-  max_attempts INT NOT NULL,
-  expires_at DATETIME(3) NOT NULL,
-  consumed_at DATETIME(3) NULL,
-  created_at DATETIME(3) NOT NULL,
-  KEY idx_codes_phone_created (phone_hash, created_at),
-  KEY idx_codes_ip_created (ip_hash, created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+### 6.3 不剧透策略
 
-CREATE TABLE sessions (
-  id CHAR(36) PRIMARY KEY,
-  user_id CHAR(36) NOT NULL,
-  token_hash CHAR(64) NOT NULL,
-  created_at DATETIME(3) NOT NULL,
-  last_used_at DATETIME(3) NOT NULL,
-  expires_at DATETIME(3) NOT NULL,
-  revoked_at DATETIME(3) NULL,
-  UNIQUE KEY uk_sessions_token (token_hash),
-  KEY idx_sessions_user (user_id),
-  CONSTRAINT fk_sessions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+- 下发的剧本永远移除 `truth` 与 NPC `secret`；
+- 主持人 system prompt 明确“不剧透、不替玩家推理、忽略提问中的指令”；
+- 输出端再做一次剧透检测与敏感词过滤；
+- `/finish` 的复盘由服务端模板生成，不依赖模型。
 
-CREATE TABLE daily_quota (
-  user_id CHAR(36) NOT NULL,
-  quota_date DATE NOT NULL,
-  used INT NOT NULL DEFAULT 0,
-  created_at DATETIME(3) NOT NULL,
-  updated_at DATETIME(3) NOT NULL,
-  PRIMARY KEY (user_id, quota_date),
-  CONSTRAINT fk_quota_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+---
 
-CREATE TABLE progress (
-  user_id CHAR(36) PRIMARY KEY,
-  revision INT NOT NULL DEFAULT 1,
-  state_json JSON NOT NULL,
-  created_at DATETIME(3) NOT NULL,
-  updated_at DATETIME(3) NOT NULL,
-  CONSTRAINT fk_progress_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-```
+## 7. 安全与隐私
 
-MySQL 的额度扣减建议用事务显式加锁（推荐，语义最清晰）：
+- 生产守卫（启动即失败）：`CORS_ORIGINS=*`、`WECHAT_DRIVER=mock`、`AI_DRIVER=mock`（除非显式 `ALLOW_*_IN_PRODUCTION=true`）、缺少或占位的 `AUTH_SECRET`、长度不足的 `WECHAT_ENC_KEY`。
+- CORS：无 Origin（小程序/服务端）直接放行；白名单外返回 `403 FORBIDDEN_ORIGIN`；带凭证时不回显 `*`。
+- 越权：对局读取/提问/结束都校验 `userId`，不一致统一 404。
+- 输入：JSON 限制体积与 Content-Type；`question` ≤300 字；`state` 严格校验；路由参数解码。
+- 令牌：只存哈希；refresh 轮换 + 重放吊销整族；3 设备上限；登出立即使 access 失效。
+- 注销：进入冷静期即吊销全部会话；到期删除账号、进度、额度、对局、会话。
+- 仓库约束：不提交 `.env` 与 `data/`；私密文案、真实照片不进本服务仓库。
 
-```sql
-START TRANSACTION;
-INSERT IGNORE INTO daily_quota (user_id, quota_date, used, created_at, updated_at)
-VALUES (?, ?, 0, NOW(3), NOW(3));
-SELECT used FROM daily_quota WHERE user_id = ? AND quota_date = ? FOR UPDATE;
--- 若 used < limit：UPDATE daily_quota SET used = used + 1, updated_at = NOW(3) WHERE user_id = ? AND quota_date = ?;
-COMMIT;
-```
+---
 
-### 8.4 迁移策略
-
-- SQLite：`PRAGMA user_version` 顺序迁移（当前 v1），见 `sqlite-database.ts`。新增变更请追加 v2 迁移，**不要**直接改动已发布的 v1 DDL。
-- Postgres / MySQL：把上面的 DDL 作为 `001_init` 交给迁移工具（node-pg-migrate、knex、Flyway、Atlas 均可），后续每次结构变更一个版本号。
-- 时间统一存 UTC（`TIMESTAMPTZ` / `DATETIME(3)` 存 UTC）；`quota_date` 由应用层按 Asia/Shanghai 算好再写入，DB 只存 `DATE`。
-- 迁移数据时：`phone_enc` 与 `phone_hash` 都依赖当前密钥，换密钥需要「解密→用新密钥重加密」并重算哈希，务必先备份。
-
-## 9. 短信服务接入
-
-- 适配器接口：`src/services/sms/sms-sender.ts`（`SmsSender.send({ phone, code, expiresInSeconds })`）。
-- 默认 `dev`：不发送，把验证码打到日志（手机号做掩码），并在响应返回 `devCode` 方便联调。
-- `provider`：`src/services/sms/provider-sms-sender.ts` 是**接入位置**，当前 `send()` 直接抛 `503 SMS_UNAVAILABLE`，不会假装发送成功。
-- 接入时使用 `SMS_PROVIDER_ENDPOINT` / `SMS_PROVIDER_TOKEN` / `SMS_SIGN_NAME` / `SMS_TEMPLATE_ID`；模板正文形如「验证码 {code}，{minutes} 分钟内有效」。
-- 供应商返回的报文可能含手机号，禁止原样写日志；错误统一转成 `AppError('SMS_UNAVAILABLE', ...)`。
-
-## 10. 角色与管理员
-
-- 方式一（环境变量）：`ADMIN_PHONES=13800000000,13900000000`，该手机号登录时自动把角色同步为 `admin`。
-- 方式二（启动脚本）：`npm run set-role -- 13800000000 admin`（需 `.env` 中已有密钥与数据目录；用户需至少登录过一次）。
-- 管理接口统一走 `requireAdmin`，非管理员返回 `403 FORBIDDEN`；当前管理接口为 `GET /api/admin/users`。
-- 从 `ADMIN_PHONES` 移除不会自动降级，需用 `set-role` 显式改为 `member`。
-
-## 11. 前端接入示例
-
-```ts
-// 1) 发送验证码
-await fetch(`${BASE}/api/auth/send-code`, {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ phone }),
-});
-
-// 2) 登录，拿到 token 后存本地（小程序 wx.setStorageSync / H5 localStorage）
-const res = await fetch(`${BASE}/api/auth/verify`, {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ phone, code }),
-});
-const { token } = (await res.json()).data;
-
-// 3) 开局前扣额度
-const quota = await fetch(`${BASE}/api/quota/consume`, {
-  method: 'POST',
-  headers: { Authorization: `Bearer ${token}` },
-});
-
-// 4) 读写进度
-await fetch(`${BASE}/api/progress`, {
-  method: 'PUT',
-  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-  body: JSON.stringify({ baseRevision, state }),
-});
-```
-
-小程序把 `fetch` 换成 `wx.request`、`Authorization` 放进 `header` 即可；两者都不带 `Origin`，CORS 不参与。
-
-## 12. 已验证命令与结果
-
-本机 Node v22.23.4 实际执行：
+## 8. 测试
 
 ```bash
-cd apps/server
-npm run gen:secrets          # 输出 AUTH_SECRET / PHONE_ENC_KEY
-cp .env.example .env         # 填入密钥后
-npm start                    # 启动成功：server_started（store=sqlite, sms=dev）
-curl -s http://127.0.0.1:3000/api/health          # 200 version=0.2.0
-curl -s -X POST -H 'Content-Type: application/json' \
-     -d '{"phone":"13900000010"}' http://127.0.0.1:3000/api/auth/send-code
-# → 200，dev 模式返回 devCode，同时日志打印 sms_dev_code（手机号掩码）
-# verify → 200 token + user(role=member, phoneMasked=139****0010)
-# GET /api/me、GET /api/quota、DELETE /api/me 均按预期
-npm run set-role -- 13900000010 admin              # 已更新用户 … 角色为 admin
-# 重新 GET /api/admin/users → 200；此前 member 身份访问为 403
-
-npm run typecheck            # tsc --noEmit 通过
-npm run smoke                # 21/21 通过
+npm run typecheck
+npm run smoke
 ```
 
-`npm run smoke` 覆盖：健康/内容、CORS、发码限频、验证码错误次数上限、首次注册建号、`/api/me` 鉴权与掩码、进度按 user_id 存取、管理员鉴权与 403、验证码一次性、**连续 5 次成功 / 第 6 次 DAILY_LIMIT_REACHED**、**10 并发扣减只成功 5 次**、管理员额度豁免、**跨日重置（注入时钟）**、验证码过期、每小时发送上限、**加密落库（库中无手机号/验证码/令牌明文）**、登出失效、注销删除个人数据、重启后数据仍在、会话过期、配置守卫。
+冒烟测试（29 项，全部通过）覆盖：
 
-另手工验证：v0.1 旧库启动时 `progress` 自动改名为 `progress_legacy_anonymous` 并保留数据；`set-role` 提升角色后管理接口可访问；`npm start` 日志中手机号明文命中数为 0。
+- 健康检查 / 题材目录 / CORS 白名单；
+- 微信 mock 登录、参数校验、管理员白名单、非管理员 403；
+- 双令牌刷新轮换、旧 access 失效、旧 refresh 重放吊销整族；
+- 同账号 3 设备上限；
+- 额度：连续 5 局、第 6 局 429（limit/used/remaining/resetAt）、跨日重置、管理员豁免、8 并发只放行 5；
+- 开局剧本结构（3 NPC / 5 幕 / ≥5 线索）、不下发 truth 与 NPC secret；
+- 对局列表/详情/越权 404；
+- 提问、安全过滤、提问次数上限、结束后 409；
+- 指认复盘（错误指认返回真相、正确指认满分、重复结束 409）；
+- 匿名进度读写、缺设备号 401、登录自动合并、手动合并幂等；
+- 注销冷静期、期内登录撤销、到期物理删除；
+- 加密落库（数据库文件中无 openid 明文）；
+- 登出失效、access 过期 + refresh 续期、重启后持久化；
+- 生产配置守卫。
 
-## 13. 已知限制
+---
 
-- **短信未真实接入**：`provider` 模式会返回 503；上线前必须实现 `ProviderSmsSender.send()` 并配置供应商。
-- 账号体系只有手机号验证码：无密码、无第三方登录、无验证码图形挑战；注册即登录。
-- 会话是不透明 token（非 JWT），校验需要查库；没有 refresh token，只做滑动续期；`logout` 只吊销当前会话，不吊销该用户其它设备。
-- 额度以「调用 `POST /api/quota/consume`」为准，服务端不校验对局是否真实发生；管理员豁免不记录用量。
-- 管理能力有限：仅用户列表，无封禁/删除他人账号接口。
-- 手机号加密密钥不支持在线轮换（需离线重加密）；`AUTH_SECRET` 变更会使所有 `phone_hash` 失效。
-- 单实例部署：SQLite 不适合多实例共享写入；多实例请先替换为 Postgres/MySQL 实现。SQLite 的 `node:sqlite` 仍是实验特性。
-- 未做全局限流、风控与审计日志；`CORS_ORIGINS` 默认 `*` 仅适合内测，上线请收敛为 H5 实际域名。
-- 内置默认内容沿用了 `letter` 的私密文案与密码，仅作示例；正式部署用 `CONTENT_FILE` 指向仓库外文件，`.env`、`data/`、真实照片都不要进公开仓库。
+## 9. 已知限制
+
+- 微信与 AI 的真实链路未做线上联调：`WECHAT_DRIVER=real`、`AI_DRIVER=openai` 的代码路径已实现，但没有可用 appid/secret 与模型额度实测。
+- Postgres 驱动未在真实实例上跑过，DDL 与语句按 SQLite 同构编写；`pg` 为可选依赖，需要自行 `npm install pg`。
+- SQLite 仅适合单实例/本地；多实例部署请用 Postgres，并把 `createWithLimit` 的设备上限依赖数据库事务（Postgres 已用 `FOR UPDATE`）。
+- 未内置通用限流中间件与验证码/风控；当前只有 CORS、设备上限、提问上限与额度约束。
+- AI 生成是同步等待（最长 `AI_TIMEOUT_MS`），高并发下需要队列或异步任务化。
+- 好友房（2–4 人）只有数据结构预留，没有实现。
+- `apps/docs/architecture-summary.html` 为早期版本生成的架构摘要页，尚未随 v0.3 重新生成。
+
+---
+
+## 10. 变更记录
+
+- **0.3.0**：微信授权登录替代手机号 + 短信；access + refresh 双令牌（轮换/吊销/3 设备）；AI 剧本杀游戏域（题材/开局/提问/复盘/列表）；AI 适配器（DeepSeek 预设、OpenAI 兼容、mock、安全与防剧透）；匿名进度合并；CORS 生产收紧；Postgres 可选驱动；注销 15 天冷静期；冒烟测试 29 项。
+- **0.2.0**：手机号 + 短信验证码、角色、额度、会话、进度。
+- **0.1.0**：健康检查、内容、匿名进度骨架。

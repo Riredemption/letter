@@ -12,12 +12,19 @@ interface QuotaRow {
 }
 
 function mapRow(row: QuotaRow): QuotaUsageRecord {
-  return { userId: row.user_id, date: row.quota_date, used: row.used, createdAt: row.created_at, updatedAt: row.updated_at };
+  return {
+    userId: row.user_id,
+    date: row.quota_date,
+    used: Number(row.used),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 export class SqliteQuotaRepository implements QuotaRepository {
   private readonly getStmt: StatementSync;
   private readonly consumeStmt: StatementSync;
+  private readonly refundStmt: StatementSync;
   private readonly deleteStmt: StatementSync;
 
   constructor(db: DatabaseSync) {
@@ -32,6 +39,10 @@ export class SqliteQuotaRepository implements QuotaRepository {
        WHERE daily_quota.used < ?
        RETURNING ${COLUMNS}`,
     );
+    this.refundStmt = db.prepare(
+      `UPDATE daily_quota SET used = MAX(used - 1, 0), updated_at = ?
+       WHERE user_id = ? AND quota_date = ?`,
+    );
     this.deleteStmt = db.prepare('DELETE FROM daily_quota WHERE user_id = ?');
   }
 
@@ -45,6 +56,10 @@ export class SqliteQuotaRepository implements QuotaRepository {
       | QuotaRow
       | undefined;
     return row ? mapRow(row) : null;
+  }
+
+  async refund(userId: string, date: string, now: string): Promise<void> {
+    this.refundStmt.run(now, userId, date);
   }
 
   async deleteByUserId(userId: string): Promise<void> {

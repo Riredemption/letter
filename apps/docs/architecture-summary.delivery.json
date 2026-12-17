@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "ac97b082-1db0-4160-99ff-6e60dceea4f3",
+  "status": "current",
+  "command": "deliver",
+  "type": "explainer",
+  "input": "/workspace/letter-7t05qc2l/.archify/explainer-ssts-20261217-102000/candidate.archify.md",
+  "output": "/workspace/letter-7t05qc2l/apps/docs/architecture-summary.html",
+  "specification": {
+    "sha256": "e9a43d16bbaf8d17f4bb085ac2c86be74158c2f44f1748850fa76c69ba133dba",
+    "bytes": 5911
+  },
+  "artifact": {
+    "sha256": "9dfcf06aa8696f5f732e6f0143a423dc957db701b265a3bc5783fedc16c2eeb2",
+    "bytes": 1372022
+  },
+  "explainer": {
+    "preparedSha256": "21570571fa2c5ea3dc4e14aa3d33ffe1df30008e4cfe5d4346059e2f089c201c",
+    "dependencies": [
+      {
+        "kind": "diagram-spec",
+        "id": "ssts-topology",
+        "inline": true,
+        "sha256": "71daa4dc6dd1f0c9e0ac2f4748bbc8c7db18ff619cf69677bb81747b28cc86ce",
+        "bytes": 2063
+      },
+      {
+        "kind": "diagram-spec",
+        "id": "auth-sequence",
+        "inline": true,
+        "sha256": "cba4e47318d0f98be3cc786552ba974871eada4c20a9df0f8575ee90f3973140",
+        "bytes": 2109
+      },
+      {
+        "kind": "diagram-spec",
+        "id": "quota-deduct",
+        "inline": true,
+        "sha256": "f5adcf9900a32c13a3dbb7a34f77a51d2bd0c45fb73365d7c84e0e0394d24927",
+        "bytes": 1892
+      }
+    ]
+  }
+}

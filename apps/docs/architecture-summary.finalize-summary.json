@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "explainer",
+  "quality": "showcase",
+  "specification": {
+    "path": "/workspace/letter-7t05qc2l/.archify/explainer-ssts-20261217-102000/candidate.archify.md",
+    "sha256": "e9a43d16bbaf8d17f4bb085ac2c86be74158c2f44f1748850fa76c69ba133dba",
+    "bytes": 5911
+  },
+  "artifact": {
+    "path": "/workspace/letter-7t05qc2l/apps/docs/architecture-summary.html",
+    "sha256": "9dfcf06aa8696f5f732e6f0143a423dc957db701b265a3bc5783fedc16c2eeb2",
+    "bytes": 1372022
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "not-run"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/workspace/letter-7t05qc2l/apps/docs/architecture-summary.finalize.json",
+    "summaryReceipt": "/workspace/letter-7t05qc2l/apps/docs/architecture-summary.finalize-summary.json"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 2658,
+  "browserCheck": {
+    "requested": false,
+    "ran": false
+  }
+}

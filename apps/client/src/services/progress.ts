@@ -1,30 +1,34 @@
-import type { ProgressState } from '@/store/progress'
+import { mergeProgress, readProgress, writeProgress, type ProgressState } from '@/store/progress'
 
-import { isApiConfigured, request } from './http'
+import { apiFetchProgress, apiSaveProgress } from './api'
 
 /**
- * 进度接口：GET /api/progress 读取，PUT /api/progress 全量覆盖。
- * 后端未就绪时直接返回 null / false，由本地存档兜底，不打断阅读流程。
+ * 进度同步：
+ * 1. 本地永远先写，保证断网可继续；
+ * 2. 登录后拉远端进度，与本地按 updatedAt 合并，再整体 PUT 回后端。
  */
-export async function fetchRemoteProgress(): Promise<unknown | null> {
-  if (!isApiConfigured()) return null
+export async function syncProgressAfterLogin(): Promise<ProgressState> {
+  const local = readProgress()
 
   try {
-    return await request<unknown>('/api/progress')
+    const remote = await apiFetchProgress()
+    const merged = mergeProgress(local, remote)
+    writeProgress(merged)
+    await apiSaveProgress(merged)
+    return merged
   } catch (error) {
-    console.warn('[progress] 读取远端进度失败，使用本地存档', error)
-    return null
+    console.warn('[progress] 登录后同步失败，保留本地进度', error)
+    writeProgress(local)
+    return local
   }
 }
 
-export async function saveRemoteProgress(progress: ProgressState): Promise<boolean> {
-  if (!isApiConfigured()) return false
-
+export async function pushProgress(progress: ProgressState): Promise<boolean> {
   try {
-    await request('/api/progress', { method: 'PUT', data: progress })
+    await apiSaveProgress(progress)
     return true
   } catch (error) {
-    console.warn('[progress] 同步远端进度失败，已保留本地存档', error)
+    console.warn('[progress] 远端进度写入失败，已保留本地进度', error)
     return false
   }
 }

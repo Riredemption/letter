@@ -1,3 +1,3 @@
 export default {
-  navigationBarTitleText: '开场'
+  navigationBarTitleText: '迷雾剧场'
 }

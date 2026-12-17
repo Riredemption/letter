@@ -1,7 +1,7 @@
 {
   "miniprogramRoot": "dist/weapp/",
   "projectname": "letter-client",
-  "description": "「互动情书」微信小程序 + H5 双端骨架",
+  "description": "「AI 剧本杀」微信小程序 + H5 双端客户端 MVP",
   "appid": "touristappid",
   "setting": {
     "urlCheck": true,

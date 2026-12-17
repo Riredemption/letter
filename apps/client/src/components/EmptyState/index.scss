@@ -1,0 +1,34 @@
+@use '../../theme/tokens' as *;
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 56px 24px;
+  text-align: center;
+}
+
+.empty-state__mark {
+  margin-bottom: 20px;
+  color: rgba(230, 205, 143, 0.35);
+  font-size: 44px;
+}
+
+.empty-state__title {
+  color: $color-text;
+  font-size: $font-body;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.empty-state__desc {
+  margin-top: 14px;
+  color: $color-text-faint;
+  font-size: $font-small;
+  line-height: 1.8;
+}
+
+.empty-state__action {
+  width: 320px;
+  margin-top: 32px;
+}

@@ -1,34 +1,39 @@
 import Taro from '@tarojs/taro'
 
-import { PROGRESS_STORAGE_KEY, type ProgressState } from './progress'
-
 /**
- * 存储适配：Taro.setStorageSync 在 H5 落到 localStorage，在小程序落到 wx storage，
- * 两端共用同一份逻辑；异常统一吞掉，保证存档损坏时按新进度继续。
+ * 存储适配：H5 落到 localStorage，小程序落到 wx storage。
+ * 所有读写都做异常兜底，缓存损坏时按空数据处理。
  */
-export function readStoredProgress(): unknown {
+export function readStorageValue<T>(key: string): T | null {
   try {
-    const raw = Taro.getStorageSync(PROGRESS_STORAGE_KEY)
+    const raw = Taro.getStorageSync(key)
     if (!raw) return null
-    return typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (typeof raw === 'string') {
+      try {
+        return JSON.parse(raw) as T
+      } catch {
+        return raw as unknown as T
+      }
+    }
+    return raw as T
   } catch (error) {
-    console.warn('[storage] 本地进度读取失败，按新进度处理', error)
+    console.warn(`[storage] 读取 ${key} 失败`, error)
     return null
   }
 }
 
-export function writeStoredProgress(progress: ProgressState): void {
+export function writeStorageValue<T>(key: string, value: T): void {
   try {
-    Taro.setStorageSync(PROGRESS_STORAGE_KEY, progress)
+    Taro.setStorageSync(key, value)
   } catch (error) {
-    console.warn('[storage] 本地进度写入失败', error)
+    console.warn(`[storage] 写入 ${key} 失败`, error)
   }
 }
 
-export function clearStoredProgress(): void {
+export function removeStorageValue(key: string): void {
   try {
-    Taro.removeStorageSync(PROGRESS_STORAGE_KEY)
+    Taro.removeStorageSync(key)
   } catch (error) {
-    console.warn('[storage] 本地进度清理失败', error)
+    console.warn(`[storage] 删除 ${key} 失败`, error)
   }
 }

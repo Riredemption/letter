@@ -4,11 +4,19 @@
 .screen-shell {
   display: flex;
   flex-direction: column;
-  justify-content: center;
   width: 100%;
   min-height: 100vh;
 
   @include screen-padding;
+}
+
+.screen-shell.is-center {
+  justify-content: center;
+}
+
+.screen-shell.is-top {
+  justify-content: flex-start;
+  padding-top: calc(#{$safe-top} + 72px);
 }
 
 .screen-shell__body {

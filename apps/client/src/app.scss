@@ -8,12 +8,17 @@ body {
   --letter-ink: #{$color-ink};
   --letter-gold: #{$color-gold};
   --letter-text: #{$color-text};
+  --letter-crimson: #{$color-crimson};
+  --letter-jade: #{$color-jade};
 
   margin: 0;
   padding: 0;
   min-height: 100vh;
   background-color: $color-night;
-  background-image: radial-gradient(120% 80% at 50% -10%, #232a5c 0%, #12173a 45%, #0b1026 100%);
+  background-image:
+    radial-gradient(90% 60% at 12% 0%, rgba(125, 47, 58, 0.3), transparent 62%),
+    radial-gradient(80% 55% at 100% 100%, rgba(52, 78, 112, 0.24), transparent 66%),
+    linear-gradient(180deg, #0a0f24 0%, #0b1026 52%, #060a18 100%);
   color: $color-text;
   font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
   -webkit-font-smoothing: antialiased;

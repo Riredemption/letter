@@ -1,0 +1,68 @@
+@use '../../theme/tokens' as *;
+
+.login-gate {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: $space-lg;
+  background: rgba(4, 7, 18, 0.86);
+}
+
+.login-gate__card {
+  width: 100%;
+  max-width: $content-max;
+}
+
+.login-gate__eyebrow {
+  display: block;
+  color: $color-gold-soft;
+  font-size: $font-caption;
+  letter-spacing: 0.18em;
+}
+
+.login-gate__title {
+  display: block;
+  margin-top: 18px;
+  color: $color-text;
+  font-size: $font-title;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.login-gate__desc {
+  display: block;
+  margin-top: 20px;
+  color: $color-text-dim;
+  font-size: $font-small;
+  line-height: 1.85;
+}
+
+.login-gate__hint {
+  display: block;
+  margin-top: 16px;
+  color: $color-jade;
+  font-size: $font-caption;
+  line-height: 1.7;
+}
+
+.login-gate__error {
+  display: block;
+  margin-top: 20px;
+  color: $color-crimson;
+  font-size: $font-small;
+  line-height: 1.7;
+}
+
+.login-gate__login {
+  margin-top: 36px;
+}
+
+.login-gate__close {
+  margin-top: 18px;
+}

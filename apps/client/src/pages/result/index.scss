@@ -1,0 +1,153 @@
+@use '../../theme/tokens' as *;
+
+.result-page {
+  padding-bottom: 72px;
+}
+
+.result-page__verdict {
+  position: relative;
+  margin-bottom: 26px;
+  padding: 36px 34px;
+  border: 2px solid rgba(239, 233, 220, 0.1);
+  border-radius: $radius-paper;
+  background: linear-gradient(160deg, rgba(28, 36, 70, 0.9), rgba(10, 15, 36, 0.95));
+}
+
+.result-page__verdict.is-correct {
+  border-color: rgba(111, 156, 148, 0.42);
+  background: linear-gradient(160deg, rgba(30, 58, 56, 0.55), rgba(10, 18, 32, 0.95));
+}
+
+.result-page__verdict.is-wrong {
+  border-color: rgba(180, 85, 93, 0.42);
+  background: linear-gradient(160deg, rgba(70, 32, 42, 0.55), rgba(12, 12, 30, 0.95));
+}
+
+.result-page__verdict-label {
+  display: block;
+  color: $color-gold-soft;
+  font-size: 23px;
+  letter-spacing: 0.22em;
+}
+
+.result-page__score {
+  display: inline-block;
+  margin-top: 16px;
+  color: #f7f0e2;
+  font-size: 92px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.result-page__score-unit {
+  margin-left: 8px;
+  color: $color-text-faint;
+  font-size: 26px;
+}
+
+.result-page__verdict-desc {
+  display: block;
+  margin-top: 18px;
+  color: $color-text-dim;
+  font-size: 26px;
+  line-height: 1.7;
+}
+
+.result-page__stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 28px;
+  padding: 24px 30px;
+  border: 2px solid rgba(239, 233, 220, 0.08);
+  border-radius: $radius-cell;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.result-page__stat {
+  flex: 1;
+  text-align: center;
+}
+
+.result-page__stat-value {
+  display: block;
+  color: $color-gold-soft;
+  font-size: 34px;
+  font-weight: 600;
+}
+
+.result-page__stat-label {
+  display: block;
+  margin-top: 6px;
+  color: $color-text-faint;
+  font-size: 22px;
+}
+
+.result-page__stat-divider {
+  width: 2px;
+  height: 48px;
+  background: rgba(239, 233, 220, 0.08);
+}
+
+.result-page__truth {
+  margin-bottom: 32px;
+}
+
+.result-page__truth-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.result-page__culprit {
+  color: $color-crimson-deep;
+  font-size: 38px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.result-page__culprit-role {
+  display: block;
+  margin-top: 10px;
+  color: $color-ink-soft;
+  font-size: 24px;
+}
+
+.result-page__section {
+  margin-top: 26px;
+  padding-top: 22px;
+  border-top: 2px dashed rgba(43, 36, 64, 0.14);
+}
+
+.result-page__section-label {
+  display: block;
+  margin-bottom: 12px;
+  color: $color-gold;
+  font-size: 23px;
+  letter-spacing: 0.18em;
+}
+
+.result-page__section-text {
+  display: block;
+  color: $color-ink;
+  font-size: 27px;
+  line-height: 1.9;
+}
+
+.result-page__clue {
+  display: block;
+  margin-top: 10px;
+  color: $color-ink-soft;
+  font-size: 25px;
+  line-height: 1.8;
+}
+
+.result-page__actions {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.result-page__empty-home {
+  margin-top: 20px;
+}

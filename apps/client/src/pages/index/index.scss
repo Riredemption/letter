@@ -1,67 +1,223 @@
 @use '../../theme/tokens' as *;
-@use '../../theme/mixins' as *;
 
-.intro-page {
-  text-align: center;
+.home-page {
+  padding-bottom: 64px;
 }
 
-.intro-page__seal {
+.home-page__hero {
+  margin-bottom: 44px;
+}
+
+.home-page__eyebrow {
+  display: block;
+  color: $color-mist;
+  font-size: 22px;
+  letter-spacing: 0.28em;
+}
+
+.home-page__title {
+  display: block;
+  margin-top: 22px;
+  color: #f7f0e2;
+  font-size: 68px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+}
+
+.home-page__tagline {
+  display: block;
+  margin-top: 20px;
+  color: $color-text-dim;
+  font-size: 27px;
+  line-height: 1.8;
+  letter-spacing: 0.02em;
+}
+
+.home-page__account {
+  margin-bottom: 28px;
+}
+
+.home-page__account-row {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+
+.home-page__avatar {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 132px;
-  height: 132px;
-  margin: 0 auto 40px;
-  border: 2px solid rgba(230, 205, 143, 0.35);
+  flex: 0 0 auto;
+  width: 92px;
+  height: 92px;
+  border: 2px solid rgba(230, 205, 143, 0.28);
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(230, 205, 143, 0.12), transparent 70%);
-  color: $color-gold-soft;
-  font-size: 52px;
+  background: radial-gradient(circle at 30% 20%, rgba(180, 85, 93, 0.75), rgba(46, 32, 62, 0.9));
 }
 
-.intro-page__title {
-  display: block;
-  margin-bottom: 44px;
-  color: #f6efdd;
-  font-size: $font-display;
+.home-page__avatar-text {
+  color: #f4e8d7;
+  font-size: 34px;
   font-weight: 600;
-  letter-spacing: 0.1em;
 }
 
-.intro-page__lines {
-  margin-bottom: 60px;
+.home-page__account-info {
+  flex: 1;
+  min-width: 0;
 }
 
-.intro-page__line {
+.home-page__account-name {
   display: block;
-  color: $color-text-dim;
-  font-size: $font-body;
-  line-height: 2;
+  color: $color-text;
+  font-size: 32px;
+  font-weight: 600;
   letter-spacing: 0.03em;
 }
 
-.intro-page__actions {
+.home-page__tags {
   display: flex;
-  flex-direction: column;
-  gap: 20px;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 12px;
 }
 
-.intro-page__restart {
-  min-height: 92px;
-  font-size: $font-small;
+.home-page__login {
+  margin-top: 26px;
+  padding-top: 24px;
+  border-top: 2px dashed rgba(239, 233, 220, 0.12);
 }
 
-.intro-page__tip {
+.home-page__login-tip {
   display: block;
-  margin-top: 36px;
+  margin-top: 14px;
   color: $color-text-faint;
-  font-size: $font-caption;
-  letter-spacing: 0.1em;
+  font-size: 23px;
+  line-height: 1.7;
 }
 
-.intro-page__loading {
+.home-page__error {
   display: block;
+  margin-top: 20px;
+  color: #e3a9ad;
+  font-size: 25px;
+  line-height: 1.7;
+}
+
+.home-page__continue,
+.home-page__start {
+  margin-bottom: 28px;
+}
+
+.home-page__continue-label,
+.home-page__start-label {
+  display: block;
+  color: $color-gold-soft;
+  font-size: 22px;
+  letter-spacing: 0.2em;
+}
+
+.home-page__continue-title,
+.home-page__start-title {
+  display: block;
+  margin-top: 18px;
+  color: $color-text;
+  font-size: 38px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.02em;
+}
+
+.home-page__continue-meta {
+  display: block;
+  margin-top: 14px;
+  color: $color-text-faint;
+  font-size: 25px;
+}
+
+.home-page__start-desc {
+  display: block;
+  margin-top: 16px;
   color: $color-text-dim;
-  font-size: $font-body;
+  font-size: 26px;
+  line-height: 1.8;
+}
+
+.home-page__continue-action,
+.home-page__start-action {
+  margin-top: 30px;
+}
+
+.home-page__new {
+  margin-top: 18px;
+}
+
+.home-page__stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 28px;
+  padding: 26px 30px;
+  border: 2px solid rgba(239, 233, 220, 0.08);
+  border-radius: $radius-cell;
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.home-page__stat {
+  flex: 1;
+  text-align: center;
+}
+
+.home-page__stat-value {
+  display: block;
+  color: $color-gold-soft;
+  font-size: 36px;
+  font-weight: 600;
+}
+
+.home-page__stat-label {
+  display: block;
+  margin-top: 8px;
+  color: $color-text-faint;
+  font-size: 22px;
+  letter-spacing: 0.06em;
+}
+
+.home-page__stat-divider {
+  width: 2px;
+  height: 52px;
+  background: rgba(239, 233, 220, 0.08);
+}
+
+.home-page__links {
+  margin-bottom: 36px;
+  border-top: 2px solid rgba(239, 233, 220, 0.08);
+}
+
+.home-page__link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 28px 4px;
+  border-bottom: 2px solid rgba(239, 233, 220, 0.08);
+}
+
+.home-page__link-title {
+  color: $color-text;
+  font-size: 29px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+}
+
+.home-page__link-desc {
+  color: $color-text-faint;
+  font-size: 23px;
+}
+
+.home-page__footnote {
+  display: block;
+  color: rgba(239, 233, 220, 0.24);
+  font-size: 22px;
+  line-height: 1.7;
   text-align: center;
 }

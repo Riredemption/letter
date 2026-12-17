@@ -1,0 +1,64 @@
+@use '../../theme/tokens' as *;
+@use '../../theme/mixins' as *;
+
+.top-bar {
+  display: flex;
+  align-items: center;
+  gap: $space-sm;
+  margin-bottom: 36px;
+}
+
+.top-bar__back {
+  @include button-reset;
+
+  flex: 0 0 auto;
+  width: 72px;
+  height: 72px;
+  border: 2px solid rgba(239, 233, 220, 0.22);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.04);
+  color: $color-text;
+  font-size: 44px;
+  line-height: 1;
+}
+
+.top-bar__back--pressed {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.top-bar__spacer {
+  flex: 0 0 auto;
+  width: 72px;
+}
+
+.top-bar__titles {
+  flex: 1;
+  min-width: 0;
+}
+
+.top-bar__title {
+  display: block;
+  overflow: hidden;
+  color: $color-text;
+  font-size: $font-heading;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.top-bar__subtitle {
+  display: block;
+  margin-top: 6px;
+  color: $color-text-faint;
+  font-size: $font-caption;
+  letter-spacing: 0.08em;
+}
+
+.top-bar__right {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 72px;
+}

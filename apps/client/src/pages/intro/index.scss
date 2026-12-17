@@ -1,0 +1,153 @@
+@use '../../theme/tokens' as *;
+
+.intro-page {
+  padding-bottom: 72px;
+}
+
+.intro-page__head {
+  margin-bottom: 34px;
+}
+
+.intro-page__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 22px;
+}
+
+.intro-page__title {
+  display: block;
+  color: #f7f0e2;
+  font-size: 50px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: 0.03em;
+}
+
+.intro-page__logline {
+  display: block;
+  margin-top: 18px;
+  color: $color-text-dim;
+  font-size: 27px;
+  line-height: 1.8;
+}
+
+.intro-page__story {
+  margin-bottom: 36px;
+}
+
+.intro-page__section {
+  display: block;
+  margin-bottom: 16px;
+  color: $color-gold;
+  font-size: 23px;
+  letter-spacing: 0.18em;
+}
+
+.intro-page__body {
+  color: $color-ink;
+  font-size: 28px;
+  line-height: 1.9;
+  white-space: pre-wrap;
+}
+
+.intro-page__victim {
+  margin-top: 28px;
+  padding-top: 24px;
+  border-top: 2px dashed rgba(43, 36, 64, 0.16);
+}
+
+.intro-page__victim-label {
+  display: block;
+  color: rgba(43, 36, 64, 0.45);
+  font-size: 23px;
+  letter-spacing: 0.14em;
+}
+
+.intro-page__victim-name {
+  display: block;
+  margin-top: 10px;
+  color: $color-crimson-deep;
+  font-size: 32px;
+  font-weight: 600;
+}
+
+.intro-page__victim-desc {
+  display: block;
+  margin-top: 10px;
+  color: $color-ink-soft;
+  font-size: 26px;
+  line-height: 1.8;
+}
+
+.intro-page__cast-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.intro-page__cast-title {
+  color: $color-text;
+  font-size: 30px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.intro-page__cast-tip {
+  flex: 1;
+  color: $color-text-faint;
+  font-size: 22px;
+  text-align: right;
+}
+
+.intro-page__cast {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  margin-bottom: 40px;
+}
+
+.intro-page__character-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.intro-page__character-name {
+  color: $color-text;
+  font-size: 32px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.intro-page__character-age {
+  display: block;
+  margin-top: 8px;
+  color: $color-text-faint;
+  font-size: 23px;
+}
+
+.intro-page__character-desc {
+  display: block;
+  margin-top: 14px;
+  color: $color-text-dim;
+  font-size: 26px;
+  line-height: 1.8;
+}
+
+.intro-page__actions {
+  display: flex;
+  flex-direction: column;
+}
+
+.intro-page__actions-tip {
+  display: block;
+  margin-top: 18px;
+  color: $color-text-faint;
+  font-size: 23px;
+  line-height: 1.7;
+  text-align: center;
+}

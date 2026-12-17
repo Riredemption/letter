@@ -1,0 +1,142 @@
+@use '../../theme/tokens' as *;
+
+.ask-page {
+  padding-bottom: 64px;
+}
+
+.ask-page__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+
+.ask-page__act,
+.ask-page__mock,
+.ask-page__guest {
+  padding: 10px 20px;
+  border: 2px solid rgba(239, 233, 220, 0.12);
+  border-radius: $radius-pill;
+  color: $color-text-faint;
+  font-size: 23px;
+}
+
+.ask-page__mock {
+  border-color: rgba(111, 156, 148, 0.3);
+  color: #a8cbc4;
+}
+
+.ask-page__guest {
+  border-color: rgba(230, 205, 143, 0.26);
+  color: $color-gold-soft;
+}
+
+.ask-page__chat {
+  padding: 24px 24px 16px;
+}
+
+.ask-page__scroll {
+  height: 46vh;
+}
+
+.ask-page__empty {
+  display: block;
+  padding: 40px 12px;
+  color: $color-text-faint;
+  font-size: 25px;
+  line-height: 1.8;
+  text-align: center;
+}
+
+.ask-page__message {
+  display: flex;
+  margin-bottom: 20px;
+}
+
+.ask-page__message--user {
+  justify-content: flex-end;
+}
+
+.ask-page__message--assistant {
+  justify-content: flex-start;
+}
+
+.ask-page__bubble {
+  max-width: 82%;
+  padding: 20px 24px;
+  border-radius: 24px;
+  font-size: 26px;
+  line-height: 1.75;
+}
+
+.ask-page__message--user .ask-page__bubble {
+  border-bottom-right-radius: 6px;
+  background: linear-gradient(135deg, #d9c08a, $color-gold);
+  color: #241d33;
+}
+
+.ask-page__message--assistant .ask-page__bubble {
+  border: 2px solid rgba(239, 233, 220, 0.1);
+  border-bottom-left-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  color: $color-text-dim;
+}
+
+.ask-page__suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 22px;
+}
+
+.ask-page__suggestion {
+  padding: 14px 22px;
+  border: 2px solid rgba(230, 205, 143, 0.2);
+  border-radius: $radius-pill;
+  color: $color-gold-soft;
+  font-size: 23px;
+}
+
+.ask-page__error {
+  display: block;
+  margin-top: 20px;
+  color: #e3a9ad;
+  font-size: 24px;
+  line-height: 1.7;
+}
+
+.ask-page__input-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 24px;
+}
+
+.ask-page__input {
+  flex: 1;
+  height: 88px;
+  padding: 0 24px;
+  border: 2px solid rgba(239, 233, 220, 0.14);
+  border-radius: $radius-cell;
+  background: rgba(255, 255, 255, 0.04);
+  color: $color-text;
+  font-size: 26px;
+}
+
+.ask-page__input-placeholder {
+  color: rgba(239, 233, 220, 0.26);
+}
+
+.ask-page__send {
+  flex: 0 0 auto;
+  width: 150px;
+}
+
+.ask-page__footnote {
+  display: block;
+  margin-top: 22px;
+  color: rgba(239, 233, 220, 0.24);
+  font-size: 22px;
+  line-height: 1.7;
+  text-align: center;
+}

@@ -2,7 +2,17 @@
 @use '../../theme/mixins' as *;
 
 .paper-card {
-  @include paper-surface;
-
   padding: 44px 40px 40px;
+}
+
+.paper-card--paper {
+  @include paper-surface;
+}
+
+.paper-card--night {
+  border: 2px solid rgba(230, 205, 143, 0.16);
+  border-radius: $radius-paper;
+  background: linear-gradient(160deg, rgba(24, 30, 62, 0.94), rgba(10, 15, 36, 0.96));
+  box-shadow: 0 32px 72px rgba(3, 6, 18, 0.5);
+  color: $color-text;
 }

@@ -1,98 +1,218 @@
-import type { Chapter } from '@/content'
+import type { ChatMessage, GameBundle, GameRecord } from '@/content'
 
-/** 与旧版 letter 的 onlyforher_v1_state 相互独立，避免两套存档互相覆盖 */
-export const PROGRESS_STORAGE_KEY = 'letter_client_v1_progress'
+import { readStorageValue, writeStorageValue } from './storage'
+
+export const PROGRESS_STORAGE_KEY = 'scriptkill_progress_v1'
 export const PROGRESS_VERSION = 1
 
-export interface ProgressState {
-  version: number
-  /** 续读位置：下次打开信匣 / 开场时从这里继续 */
-  currentChapterId: number
-  solved: number[]
-  /** key 为章节 id，value 为已揭示的提示条数 */
-  hints: Record<string, number>
-  finished: boolean
+export interface GameProgress {
+  gameId: string
+  themeTitle: string
+  title: string
+  /** 0 基：0 第一幕 … 4 第五幕 */
+  actIndex: number
+  status: 'playing' | 'finished'
+  clues: string[]
+  searched: string[]
+  pressed: string[]
+  accused?: string
+  score?: number
+  correct?: boolean
+  asked: number
+  messages: ChatMessage[]
   updatedAt: string
 }
 
-export function createInitialProgress(chapters: Chapter[]): ProgressState {
+export interface ProgressState {
+  version: number
+  updatedAt: string
+  lastGameId: string | null
+  games: Record<string, GameProgress>
+}
+
+function nowIso(): string {
+  return new Date().toISOString()
+}
+
+function clampIndex(value: number): number {
+  return Math.max(0, Math.min(4, Math.round(value)))
+}
+
+function stringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+}
+
+function normalizeMessages(value: unknown): ChatMessage[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((item): item is ChatMessage => {
+      if (!item || typeof item !== 'object') return false
+      const message = item as Partial<ChatMessage>
+      return (
+        typeof message.id === 'string' &&
+        (message.role === 'user' || message.role === 'assistant') &&
+        typeof message.content === 'string'
+      )
+    })
+    .map(message => ({
+      ...message,
+      createdAt: typeof message.createdAt === 'string' ? message.createdAt : nowIso(),
+      act: typeof message.act === 'number' ? clampIndex(message.act) : 0
+    }))
+    .slice(-40)
+}
+
+function normalizeGame(raw: unknown): GameProgress | null {
+  if (!raw || typeof raw !== 'object') return null
+  const game = raw as Partial<GameProgress>
+  if (typeof game.gameId !== 'string' || !game.gameId) return null
+  if (typeof game.title !== 'string' || typeof game.themeTitle !== 'string') return null
+
   return {
-    version: PROGRESS_VERSION,
-    currentChapterId: chapters[0]?.id ?? 1,
-    solved: [],
-    hints: {},
-    finished: false,
-    updatedAt: new Date().toISOString()
+    gameId: game.gameId,
+    themeTitle: game.themeTitle,
+    title: game.title,
+    actIndex: typeof game.actIndex === 'number' ? clampIndex(game.actIndex) : 0,
+    status: game.status === 'finished' ? 'finished' : 'playing',
+    clues: stringArray(game.clues),
+    searched: stringArray(game.searched),
+    pressed: stringArray(game.pressed),
+    accused: typeof game.accused === 'string' ? game.accused : undefined,
+    score: typeof game.score === 'number' ? game.score : undefined,
+    correct: typeof game.correct === 'boolean' ? game.correct : undefined,
+    asked: typeof game.asked === 'number' ? Math.max(0, Math.round(game.asked)) : 0,
+    messages: normalizeMessages(game.messages),
+    updatedAt: typeof game.updatedAt === 'string' ? game.updatedAt : nowIso()
   }
 }
 
-function firstUnfinishedId(chapters: Chapter[], solved: number[]): number {
-  const next = chapters.find(chapter => !solved.includes(chapter.id))
-  return next?.id ?? chapters[chapters.length - 1]?.id ?? 1
+export function createEmptyProgress(): ProgressState {
+  return { version: PROGRESS_VERSION, updatedAt: nowIso(), lastGameId: null, games: {} }
 }
 
-/** 把本地存档或远端返回值归一化，损坏字段直接丢弃而不是抛错 */
-export function normalizeProgress(raw: unknown, chapters: Chapter[]): ProgressState {
-  const record = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
-  const chapterIds = new Set(chapters.map(chapter => chapter.id))
+export function normalizeProgress(raw: unknown): ProgressState {
+  if (!raw || typeof raw !== 'object') return createEmptyProgress()
+  const record = raw as Partial<ProgressState>
+  const games: Record<string, GameProgress> = {}
 
-  const solved = Array.isArray(record.solved)
-    ? Array.from(
-        new Set(record.solved.filter((value): value is number => typeof value === 'number' && chapterIds.has(value)))
-      ).sort((a, b) => a - b)
-    : []
-
-  const hints: Record<string, number> = {}
-  if (record.hints && typeof record.hints === 'object') {
-    const rawHints = record.hints as Record<string, unknown>
-    chapters.forEach(chapter => {
-      const used = rawHints[String(chapter.id)]
-      if (typeof used === 'number' && Number.isFinite(used)) {
-        hints[String(chapter.id)] = Math.max(0, Math.min(chapter.hints.length, Math.round(used)))
-      }
+  if (record.games && typeof record.games === 'object') {
+    Object.keys(record.games).forEach(key => {
+      const game = normalizeGame((record.games as Record<string, unknown>)[key])
+      if (game) games[game.gameId] = game
     })
   }
 
-  const currentChapterId =
-    typeof record.currentChapterId === 'number' && chapterIds.has(record.currentChapterId)
-      ? record.currentChapterId
-      : firstUnfinishedId(chapters, solved)
+  const lastGameId =
+    typeof record.lastGameId === 'string' && games[record.lastGameId] ? record.lastGameId : Object.keys(games)[0] ?? null
 
   return {
     version: PROGRESS_VERSION,
-    currentChapterId,
-    solved,
-    hints,
-    finished: record.finished === true,
-    updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : new Date().toISOString()
+    updatedAt: typeof record.updatedAt === 'string' ? record.updatedAt : nowIso(),
+    lastGameId,
+    games
   }
 }
 
-export function isSolved(progress: ProgressState, chapterId: number): boolean {
-  return progress.solved.includes(chapterId)
+export function readProgress(): ProgressState {
+  return normalizeProgress(readStorageValue<unknown>(PROGRESS_STORAGE_KEY))
 }
 
-export function getHintCount(progress: ProgressState, chapterId: number): number {
-  return progress.hints[String(chapterId)] ?? 0
+export function writeProgress(state: ProgressState): ProgressState {
+  const next: ProgressState = {
+    version: PROGRESS_VERSION,
+    updatedAt: nowIso(),
+    lastGameId: state.lastGameId,
+    games: state.games
+  }
+  writeStorageValue(PROGRESS_STORAGE_KEY, next)
+  return next
 }
 
-export function getSolvedChapters(chapters: Chapter[], progress: ProgressState): Chapter[] {
-  return chapters.filter(chapter => progress.solved.includes(chapter.id))
+export function createGameProgress(bundle: GameBundle): GameProgress {
+  return {
+    gameId: bundle.game.id,
+    themeTitle: bundle.script.themeTitle,
+    title: bundle.script.title,
+    actIndex: 0,
+    status: 'playing',
+    clues: [],
+    searched: [],
+    pressed: [],
+    asked: 0,
+    messages: [],
+    updatedAt: nowIso()
+  }
 }
 
-export function findNextChapter(chapters: Chapter[], chapterId: number): Chapter | null {
-  const index = chapters.findIndex(chapter => chapter.id === chapterId)
-  return index >= 0 ? chapters[index + 1] ?? null : null
+export function getGameProgress(gameId: string): GameProgress | null {
+  return readProgress().games[gameId] ?? null
 }
 
-export function findNextUnfinished(chapters: Chapter[], progress: ProgressState): Chapter | null {
-  return chapters.find(chapter => !progress.solved.includes(chapter.id)) ?? null
+export function saveGameProgress(game: GameProgress): ProgressState {
+  const current = readProgress()
+  const stamped: GameProgress = { ...game, updatedAt: nowIso() }
+  return writeProgress({
+    ...current,
+    lastGameId: stamped.gameId,
+    games: { ...current.games, [stamped.gameId]: stamped }
+  })
 }
 
-/** 只允许顺序解锁：第一章或上一章已通关的章节可进入 */
-export function isChapterReachable(chapters: Chapter[], progress: ProgressState, chapterId: number): boolean {
-  const index = chapters.findIndex(chapter => chapter.id === chapterId)
-  if (index < 0) return false
-  if (index === 0) return true
-  return progress.solved.includes(chapters[index - 1].id)
+export function getOrCreateGameProgress(bundle: GameBundle): GameProgress {
+  return getGameProgress(bundle.game.id) ?? (() => {
+    const created = createGameProgress(bundle)
+    saveGameProgress(created)
+    return created
+  })()
+}
+
+export function mergeProgress(localRaw: unknown, remoteRaw: unknown): ProgressState {
+  const local = normalizeProgress(localRaw)
+  const remote = normalizeProgress(remoteRaw)
+  const games: Record<string, GameProgress> = { ...local.games }
+
+  Object.keys(remote.games).forEach(gameId => {
+    const remoteGame = remote.games[gameId]
+    const localGame = games[gameId]
+    const remoteTime = Date.parse(remoteGame.updatedAt)
+    const localTime = localGame ? Date.parse(localGame.updatedAt) : Number.NEGATIVE_INFINITY
+
+    if (!localGame || !Number.isFinite(localTime) || remoteTime > localTime) {
+      games[gameId] = remoteGame
+    }
+  })
+
+  const preferredLast = local.lastGameId ?? remote.lastGameId
+  const lastGameId = preferredLast && games[preferredLast] ? preferredLast : Object.keys(games)[0] ?? null
+
+  return { version: PROGRESS_VERSION, updatedAt: nowIso(), lastGameId, games }
+}
+
+export function getLastPlayable(progress: ProgressState): GameProgress | null {
+  if (progress.lastGameId) {
+    const game = progress.games[progress.lastGameId]
+    if (game && game.status === 'playing') return game
+  }
+  const playing = Object.values(progress.games)
+    .filter(game => game.status === 'playing')
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+  return playing[0] ?? null
+}
+
+/** 断网 / 未登录时的对局记录兜底，数据来自本地进度 */
+export function toLocalRecords(progress: ProgressState): GameRecord[] {
+  return Object.values(progress.games)
+    .map(game => ({
+      id: game.gameId,
+      title: game.title,
+      themeTitle: game.themeTitle,
+      style: '',
+      status: game.status,
+      createdAt: game.updatedAt,
+      finishedAt: game.status === 'finished' ? game.updatedAt : undefined,
+      score: game.score,
+      correct: game.correct,
+      actReached: game.actIndex + 1
+    }))
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
 }

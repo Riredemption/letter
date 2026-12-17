@@ -1,0 +1,25 @@
+@use '../../theme/tokens' as *;
+
+.quota-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 0 20px;
+  border: 2px solid rgba(230, 205, 143, 0.2);
+  border-radius: $radius-pill;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.quota-badge__label {
+  color: $color-text-faint;
+  font-size: $font-caption;
+  letter-spacing: 0.06em;
+}
+
+.quota-badge__value {
+  color: $color-gold-soft;
+  font-size: $font-caption;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}

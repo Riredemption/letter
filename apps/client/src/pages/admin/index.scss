@@ -1,0 +1,79 @@
+@use '../../theme/tokens' as *;
+
+.admin-page {
+  padding-bottom: 72px;
+}
+
+.admin-page__hero {
+  margin-bottom: 30px;
+}
+
+.admin-page__hero-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 22px;
+}
+
+.admin-page__title {
+  display: block;
+  color: $color-text;
+  font-size: 44px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+
+.admin-page__desc {
+  display: block;
+  margin-top: 18px;
+  color: $color-text-dim;
+  font-size: 26px;
+  line-height: 1.85;
+}
+
+.admin-page__section {
+  margin-bottom: 30px;
+  padding: 28px 30px;
+  border: 2px solid rgba(239, 233, 220, 0.08);
+  border-radius: $radius-cell;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.admin-page__section-title {
+  display: block;
+  margin-bottom: 18px;
+  color: $color-gold-soft;
+  font-size: 24px;
+  letter-spacing: 0.16em;
+}
+
+.admin-page__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.admin-page__bullet {
+  color: $color-text-faint;
+  font-size: 26px;
+  line-height: 1.7;
+}
+
+.admin-page__row-text {
+  flex: 1;
+  color: $color-text-dim;
+  font-size: 25px;
+  line-height: 1.75;
+}
+
+.admin-page__note {
+  display: block;
+  color: $color-text-faint;
+  font-size: 24px;
+  line-height: 1.85;
+}
+
+.admin-page__back {
+  margin-top: 8px;
+}

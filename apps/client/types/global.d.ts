@@ -19,5 +19,7 @@ declare namespace NodeJS {
     TARO_APP_ID?: string
     /** 后端接口基地址；留空表示纯本地 mock 模式 */
     TARO_APP_API_BASE?: string
+    /** H5 公众号授权 AppID；微信外或未配置时只能游客试玩 */
+    TARO_APP_OAUTH_APPID?: string
   }
 }

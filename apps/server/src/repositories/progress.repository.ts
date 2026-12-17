@@ -1,10 +1,7 @@
-import type { AppConfig, StoreDriver } from '../config/index.ts';
 import type { ProgressState } from '../domain/progress.ts';
-import { MemoryProgressRepository } from './memory-progress.repository.ts';
-import { SqliteProgressRepository } from './sqlite-progress.repository.ts';
 
 export interface ProgressRecord {
-  deviceId: string;
+  userId: string;
   /** 每次成功写入 +1，用于双端并发写入的乐观锁 */
   revision: number;
   state: ProgressState;
@@ -13,7 +10,7 @@ export interface ProgressRecord {
 }
 
 export interface SaveProgressInput {
-  deviceId: string;
+  userId: string;
   state: ProgressState;
   /**
    * undefined：无条件覆盖；
@@ -24,17 +21,12 @@ export interface SaveProgressInput {
 }
 
 /**
- * 数据访问层契约。控制器/服务只依赖本接口，
- * 更换 MySQL/Redis/云数据库时新增一个实现并在工厂里注册即可。
+ * 数据访问层契约。服务层只依赖本接口，
+ * 更换 MySQL/Redis/云数据库时新增一个实现并在 repositories/index.ts 注册即可。
  */
 export interface ProgressRepository {
-  readonly driver: StoreDriver;
-  get(deviceId: string): Promise<ProgressRecord | null>;
+  get(userId: string): Promise<ProgressRecord | null>;
   save(input: SaveProgressInput): Promise<ProgressRecord>;
-  close(): Promise<void>;
-}
-
-export async function createProgressRepository(config: AppConfig): Promise<ProgressRepository> {
-  if (config.store.driver === 'memory') return new MemoryProgressRepository();
-  return SqliteProgressRepository.open(config.store.file);
+  /** 注销账号时删除该用户全部进度 */
+  deleteByUserId(userId: string): Promise<void>;
 }

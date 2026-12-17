@@ -3,7 +3,8 @@ import type { LogLevel } from '../config/index.ts';
 export type { LogLevel };
 
 const LEVEL_WEIGHT: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
-const REDACTED_KEYS = /^(authorization|token|cookie|set-cookie|api[-_]?token|password|secret)$/i;
+const REDACTED_KEYS =
+  /^(authorization|token|access[-_]?token|refresh[-_]?token|tokenHash|cookie|set-cookie|api[-_]?token|password|secret|phone|phoneEnc|phoneNumber)$/i;
 
 export type LogMeta = Record<string, unknown>;
 

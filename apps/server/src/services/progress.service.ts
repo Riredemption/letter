@@ -5,7 +5,7 @@ import type { ProgressRepository } from '../repositories/progress.repository.ts'
 import type { ContentService } from './content.service.ts';
 
 export interface ProgressView {
-  deviceId: string;
+  userId: string;
   /** 0 表示尚未存档 */
   revision: number;
   state: ProgressState | null;
@@ -13,7 +13,7 @@ export interface ProgressView {
 }
 
 export interface WriteProgressInput {
-  deviceId: string;
+  userId: string;
   state: unknown;
   baseRevision?: unknown;
 }
@@ -27,11 +27,11 @@ export class ProgressService {
     this.content = content;
   }
 
-  async read(deviceId: string): Promise<ProgressView> {
-    const record = await this.repository.get(deviceId);
-    if (!record) return { deviceId, revision: 0, state: null, updatedAt: null };
+  async read(userId: string): Promise<ProgressView> {
+    const record = await this.repository.get(userId);
+    if (!record) return { userId, revision: 0, state: null, updatedAt: null };
     return {
-      deviceId: record.deviceId,
+      userId: record.userId,
       revision: record.revision,
       state: record.state,
       updatedAt: record.updatedAt,
@@ -44,13 +44,13 @@ export class ProgressService {
     const baseRevision = this.parseBaseRevision(input.baseRevision);
 
     const record = await this.repository.save({
-      deviceId: input.deviceId,
+      userId: input.userId,
       state,
       ...(baseRevision === undefined ? {} : { baseRevision }),
     });
 
     return {
-      deviceId: record.deviceId,
+      userId: record.userId,
       revision: record.revision,
       state: record.state,
       updatedAt: record.updatedAt,

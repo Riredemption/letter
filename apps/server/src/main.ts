@@ -17,7 +17,6 @@ async function main(): Promise<void> {
   }
 
   const logger = createLogger(config.log.level, { service: SERVICE_NAME, env: config.nodeEnv });
-
   const app = await createApp(config, logger);
 
   app.server.listen(config.port, config.host, () => {
@@ -27,7 +26,11 @@ async function main(): Promise<void> {
       store: config.store.driver,
       storeFile: config.store.driver === 'sqlite' ? config.store.file : null,
       contentFile: config.contentFile,
-      authMode: config.auth.mode,
+      smsDriver: config.sms.driver,
+      adminPhoneCount: config.auth.adminPhones.length,
+      dailyQuotaLimit: config.quota.dailyLimit,
+      adminUnlimited: config.quota.adminUnlimited,
+      sessionTtlSeconds: config.session.ttlSeconds,
       corsOrigins: config.cors.origins,
     });
   });

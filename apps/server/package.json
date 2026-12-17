@@ -1,9 +1,9 @@
 {
   "name": "@letter/server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "letter 后端服务骨架：内容下发与匿名设备进度存取，供微信小程序 + H5 双端调用",
+  "description": "letter 后端服务：手机号验证码登录、匿名额度与进度存取，供微信小程序 + H5 双端调用",
   "engines": {
     "node": ">=22.18.0"
   },
@@ -11,7 +11,9 @@
   "scripts": {
     "dev": "node --watch --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/main.ts",
     "start": "node --disable-warning=ExperimentalWarning --env-file-if-exists=.env src/main.ts",
-    "smoke": "node scripts/smoke.mjs",
+    "smoke": "node --disable-warning=ExperimentalWarning scripts/smoke.mjs",
+    "gen:secrets": "node scripts/gen-secrets.mjs",
+    "set-role": "node --env-file-if-exists=.env scripts/set-role.mjs",
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {

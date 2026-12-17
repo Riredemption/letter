@@ -1,5 +1,8 @@
 import type { RouteHandler } from '../http/context.ts';
 import type { RouteDefinition } from '../http/router.ts';
+import { adminRoutes, authRoutes, meRoutes } from './auth.routes.ts';
+import { progressRoutes } from './progress.routes.ts';
+import { quotaRoutes } from './quota.routes.ts';
 
 export function healthRoutes(handler: RouteHandler): RouteDefinition[] {
   return [{ method: 'GET', path: '/api/health', handler }];
@@ -9,9 +12,4 @@ export function contentRoutes(handler: RouteHandler): RouteDefinition[] {
   return [{ method: 'GET', path: '/api/content', handler }];
 }
 
-export function progressRoutes(handlers: { get: RouteHandler; put: RouteHandler }): RouteDefinition[] {
-  return [
-    { method: 'GET', path: '/api/progress', handler: handlers.get },
-    { method: 'PUT', path: '/api/progress', handler: handlers.put },
-  ];
-}
+export { adminRoutes, authRoutes, meRoutes, progressRoutes, quotaRoutes };

@@ -2,7 +2,7 @@ import type { IncomingMessage } from 'node:http';
 import type { CorsConfig } from '../config/index.ts';
 import { AppError } from '../errors/app-error.ts';
 
-export const ALLOWED_METHODS = 'GET, PUT, OPTIONS';
+export const ALLOWED_METHODS = 'GET, PUT, POST, DELETE, OPTIONS';
 export const ALLOWED_HEADERS = 'Content-Type, Authorization, X-Device-Id, X-Request-Id';
 const EXPOSED_HEADERS = 'X-Request-Id';
 

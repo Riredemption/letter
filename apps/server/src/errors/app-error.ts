@@ -5,11 +5,19 @@ export type AppErrorCode =
   | 'PAYLOAD_TOO_LARGE'
   | 'UNSUPPORTED_MEDIA_TYPE'
   | 'UNAUTHORIZED'
+  | 'SESSION_EXPIRED'
+  | 'FORBIDDEN'
+  | 'USER_NOT_FOUND'
+  | 'CODE_INVALID'
+  | 'CODE_EXPIRED'
+  | 'CODE_ATTEMPTS_EXCEEDED'
+  | 'RATE_LIMITED'
   | 'FORBIDDEN_ORIGIN'
   | 'NOT_FOUND'
   | 'METHOD_NOT_ALLOWED'
   | 'PROGRESS_CONFLICT'
   | 'CONTENT_INVALID'
+  | 'SMS_UNAVAILABLE'
   | 'INTERNAL_ERROR';
 
 export interface AppErrorInit {
@@ -22,6 +30,7 @@ export interface AppErrorInit {
 /**
  * 业务可预期错误：status/code 会原样返回给客户端。
  * 未被包装的异常一律按 500 INTERNAL_ERROR 处理，不泄露堆栈。
+ * 注意：message 会返回给客户端，禁止拼接手机号、验证码、令牌明文。
  */
 export class AppError extends Error {
   readonly status: number;
@@ -42,12 +51,24 @@ export class AppError extends Error {
     return new AppError(code, message, { status: 400, code, details });
   }
 
-  static unauthorized(message = '缺少或无效的访问令牌'): AppError {
+  static unauthorized(message = '请先登录'): AppError {
     return new AppError('UNAUTHORIZED', message, {
       status: 401,
       code: 'UNAUTHORIZED',
       headers: { 'WWW-Authenticate': 'Bearer' },
     });
+  }
+
+  static sessionExpired(): AppError {
+    return new AppError('SESSION_EXPIRED', '登录已过期，请重新登录', {
+      status: 401,
+      code: 'SESSION_EXPIRED',
+      headers: { 'WWW-Authenticate': 'Bearer' },
+    });
+  }
+
+  static forbidden(message = '无权访问该资源'): AppError {
+    return new AppError('FORBIDDEN', message, { status: 403, code: 'FORBIDDEN' });
   }
 
   static notFound(message = '接口不存在'): AppError {

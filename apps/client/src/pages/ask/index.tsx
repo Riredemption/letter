@@ -32,6 +32,7 @@ export default function AskPage() {
   const [loading, setLoading] = useState(true)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
+  const [remaining, setRemaining] = useState<number | null>(null)
 
   useEffect(() => {
     if (!gameId) {
@@ -45,9 +46,10 @@ export default function AskPage() {
       .then(result => {
         if (!active) return
         const saved = getOrCreateGameProgress(result.bundle)
+        const history = saved.messages.length > 0 ? saved.messages : result.bundle.messages ?? []
         setBundle(result.bundle)
         setGameProgress(saved)
-        setMessages(saved.messages)
+        setMessages(history)
       })
       .catch(err => {
         if (active) setError(toErrorMessage(err))
@@ -88,8 +90,21 @@ export default function AskPage() {
     )
   }
 
-  const actNumber = Math.max(1, Number(router.params.act) || gameProgress.actIndex + 1)
+  const actNumber = Math.max(
+    1,
+    Math.min(5, Number(router.params.act) || gameProgress.actIndex + 1)
+  )
+  const actTitle = bundle.script.acts[actNumber - 1]?.title ?? `第 ${actNumber} 幕`
   const lastMessageId = messages.length > 0 ? `msg-${messages[messages.length - 1].id}` : ''
+
+  if (bundle.game.status === 'finished' || gameProgress.status === 'finished') {
+    return (
+      <ScreenShell align='top'>
+        <TopBar title='自由提问' onBack={goBack} />
+        <EmptyState title='这场推理已经结束' description='对局已完结，可以到复盘页查看真相。' />
+      </ScreenShell>
+    )
+  }
 
   const send = async (question: string) => {
     const content = question.trim()
@@ -115,7 +130,8 @@ export default function AskPage() {
     applyProgress(current => ({ ...current, messages: withUser, asked: current.asked + 1 }))
 
     try {
-      const response = await apiAskGame(gameId, { question: content, act: actNumber })
+      const response = await apiAskGame(gameId, { question: content, actId: actNumber })
+      setRemaining(response.remaining)
       const assistantMessage: ChatMessage = {
         id: `m_${Date.now()}_a`,
         role: 'assistant',
@@ -138,9 +154,10 @@ export default function AskPage() {
       <TopBar title='自由提问' subtitle={bundle.script.title} onBack={goBack} />
 
       <View className='ask-page__meta'>
-        <Text className='ask-page__act'>第 {actNumber} 幕</Text>
+        <Text className='ask-page__act'>{actTitle}</Text>
         {auth.isMockMode ? <Text className='ask-page__mock'>本地 Mock 回答</Text> : null}
         {auth.isGuest ? <Text className='ask-page__guest'>游客每局最多 3 问</Text> : null}
+        {remaining !== null ? <Text className='ask-page__guest'>剩余 {remaining} 问</Text> : null}
       </View>
 
       <PaperCard tone='night' className='ask-page__chat'>
@@ -194,7 +211,11 @@ export default function AskPage() {
         </AppButton>
       </View>
 
-      <Text className='ask-page__footnote'>回答由剧本内容与关键词规则模拟；接入后端后由 /api/games/:id/ask 返回。</Text>
+      <Text className='ask-page__footnote'>
+        {auth.isMockMode
+          ? '回答由剧本内容与关键词规则模拟；接入后端后由 /api/games/:id/ask 返回。'
+          : '回答由服务端主持人按当前剧本与 actId 生成，不会直接剧透真凶。'}
+      </Text>
     </ScreenShell>
   )
 }

@@ -29,12 +29,18 @@ export default function HomePage() {
   }, [auth.user?.id, refreshQuota])
 
   const handleLogin = () => {
-    if (auth.isMockMode) {
+    if (auth.canDemoLogin) {
       void auth.loginDemo()
       return
     }
     void auth.login()
   }
+
+  const loginLabel = auth.isMockMode
+    ? '离线体验登录（Mock）'
+    : auth.canDemoLogin
+      ? '开发演示登录'
+      : '微信登录'
 
   return (
     <ScreenShell align='top' className='home-page'>
@@ -63,12 +69,14 @@ export default function HomePage() {
         {auth.isGuest ? (
           <View className='home-page__login'>
             <AppButton size='compact' onClick={handleLogin} disabled={auth.busy}>
-              {auth.busy ? '正在登录…' : auth.isMockMode ? '离线体验登录（Mock）' : '微信登录'}
+              {auth.busy ? '正在登录…' : loginLabel}
             </AppButton>
             <Text className='home-page__login-tip'>
               {auth.isMockMode
                 ? '后端未就绪：体验账号仅用于本地预览完整五幕。'
-                : '微信内可直接授权登录；微信外以游客身份试玩第一幕。'}
+                : auth.canDemoLogin
+                  ? '桌面 H5 演示入口：调用服务端微信 Mock 登录，便于联调。'
+                  : '微信内可直接授权登录；微信外以游客身份试玩第一幕。'}
             </Text>
           </View>
         ) : null}
@@ -144,7 +152,9 @@ export default function HomePage() {
       </View>
 
       <Text className='home-page__footnote'>
-        内容与问答由本地 Mock 提供；配置 TARO_APP_API_BASE 后自动切换真实接口。
+        {auth.isMockMode
+          ? '内容与问答由本地 Mock 提供；配置 TARO_APP_API_BASE 后自动切换真实接口。'
+          : '已连接服务端：题材、剧本、问答、额度与进度均按真实接口读写。'}
       </Text>
     </ScreenShell>
   )

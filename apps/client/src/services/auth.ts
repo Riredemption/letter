@@ -1,9 +1,10 @@
 import Taro from '@tarojs/taro'
 
+import { getDeviceId, getDeviceName } from '@/store/device'
 import { clearAuthSession, isAccessTokenExpiring, readAuthSession, saveAuthSession } from '@/store/auth'
 
 import { apiLoginDemo, apiLoginWechat, isApiConfigured, refreshSession } from './api'
-import { toErrorMessage } from './http'
+import { ApiAuthError, ApiForbiddenError, toErrorMessage } from './http'
 import { syncProgressAfterLogin } from './progress'
 
 const OAUTH_STATE = 'scriptkill'
@@ -15,6 +16,11 @@ export function isMockAuthMode(): boolean {
 export function isWechatWebView(): boolean {
   if (process.env.TARO_ENV !== 'h5' || typeof navigator === 'undefined') return false
   return /MicroMessenger/i.test(navigator.userAgent)
+}
+
+/** 桌面 H5 的开发/演示登录：本地 Mock，或服务端微信 mock 驱动 */
+export function isDemoLoginAvailable(): boolean {
+  return isMockAuthMode() || (process.env.TARO_ENV === 'h5' && !isWechatWebView())
 }
 
 function readH5OAuthCode(): string | null {
@@ -82,14 +88,19 @@ export async function signInWithWechat(): Promise<void> {
   const result = await Taro.login()
   if (!result.code) throw new Error('微信登录失败，请稍后重试')
 
-  const response = await apiLoginWechat({ code: result.code, platform: 'weapp' })
+  const response = await apiLoginWechat({
+    code: result.code,
+    platform: 'miniapp',
+    deviceId: getDeviceId(),
+    deviceName: getDeviceName()
+  })
   saveAuthSession(response)
   await afterLogin()
 }
 
-/** 本地 Mock 体验登录：仅 TARO_APP_API_BASE 为空时由页面调用 */
-export async function signInMock(): Promise<void> {
-  if (!isMockAuthMode()) throw new Error('当前已连接后端，请使用微信登录')
+/** 开发/演示登录：H5 桌面可用；小程序仅在本地 Mock 模式可用 */
+export async function signInDemo(): Promise<void> {
+  if (!isDemoLoginAvailable()) throw new Error('当前环境不提供演示登录，请使用微信登录')
   const response = await apiLoginDemo()
   saveAuthSession(response)
   await afterLogin()
@@ -103,7 +114,12 @@ export async function consumeOAuthCallback(): Promise<boolean> {
 
   clearOAuthQuery()
   try {
-    const response = await apiLoginWechat({ code, platform: 'h5' })
+    const response = await apiLoginWechat({
+      code,
+      platform: 'h5',
+      deviceId: getDeviceId(),
+      deviceName: getDeviceName()
+    })
     saveAuthSession(response)
     await afterLogin()
     return true
@@ -123,8 +139,11 @@ export async function restoreSession(): Promise<void> {
   try {
     await refreshSession()
   } catch (error) {
-    console.warn('[auth] 刷新登录态失败，转为游客', error)
-    clearAuthSession()
+    // 只有刷新明确失败（401/403）才清登录态；断网保留本地会话
+    if (error instanceof ApiAuthError || error instanceof ApiForbiddenError) {
+      console.warn('[auth] 刷新登录态失败，转为游客', error)
+      clearAuthSession()
+    }
   }
 }
 

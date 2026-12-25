@@ -30,7 +30,12 @@ export function readAuthSession(): AuthSession {
 
 export function saveAuthSession(response: AuthResponse, fallbackUser?: UserProfile | null): AuthSession {
   const user = response.user ?? fallbackUser ?? null
-  const expiresAt = Date.now() + Math.max(0, response.expiresIn) * 1000
+  const parsedExpiresAt = response.accessExpiresAt ? Date.parse(response.accessExpiresAt) : Number.NaN
+  const expiresAt = Number.isFinite(parsedExpiresAt)
+    ? parsedExpiresAt
+    : typeof response.expiresIn === 'number'
+      ? Date.now() + Math.max(0, response.expiresIn) * 1000
+      : null
 
   writeStorageValue(ACCESS_TOKEN_KEY, response.accessToken)
   writeStorageValue(REFRESH_TOKEN_KEY, response.refreshToken)

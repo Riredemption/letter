@@ -5,18 +5,22 @@ import {
   findSeed,
   findTheme,
   themePresets,
+  type AskPayload,
   type AskResponse,
   type AuthResponse,
+  type CreateGamePayload,
+  type FinishPayload,
   type FinishResponse,
   type GameBundle,
   type GameSummary,
   type QuotaInfo,
   type ScriptPack,
   type ThemePreset,
-  type UserProfile
+  type UserProfile,
+  type WechatLoginPayload
 } from '@/content'
 import { getStoredUser } from '@/store/auth'
-import type { ProgressState } from '@/store/progress'
+import { readProgress, type ProgressState } from '@/store/progress'
 
 import { ApiAuthError, ApiError, ApiForbiddenError, ApiRateLimitError } from './http'
 import {
@@ -33,29 +37,6 @@ import {
   secondsUntilReset,
   writeMockProgress
 } from './mockStore'
-
-export interface WechatLoginPayload {
-  code: string
-  platform: 'weapp' | 'h5'
-}
-
-export interface CreateGamePayload {
-  theme: string
-  themeId?: string
-  style: string
-}
-
-export interface AskPayload {
-  question: string
-  /** 1-5，当前幕 */
-  act: number
-}
-
-export interface FinishPayload {
-  accusedId: string
-  clueIds: string[]
-  asked: number
-}
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => {
@@ -129,7 +110,6 @@ export async function createGame(payload: CreateGamePayload): Promise<GameBundle
   saveMockGame({ bundle, owner: ownerKey(), createdDay: dayKey() })
   return bundle
 }
-
 export async function getGame(gameId: string): Promise<GameBundle> {
   const record = getMockGame(gameId)
   if (!record) throw new ApiError('剧本不存在或已被清理', 404)
@@ -153,30 +133,33 @@ export async function ask(gameId: string, payload: AskPayload): Promise<AskRespo
   if (!question) throw new ApiError('请输入问题', 400)
 
   const user = getStoredUser()
-  if (!user && payload.act > 1) {
+  if (!user && payload.actId > 1) {
     throw new ApiForbiddenError('游客仅可试玩第一幕，登录后可继续提问')
   }
   if (record.bundle.game.status === 'finished') {
-    throw new ApiForbiddenError('对局已结束，请到复盘页查看真相')
+    throw new ApiForbiddenError('对局已结束，请到复盘页查看真相', 'GAME_FINISHED')
   }
 
   const limit = user ? 20 : 3
   const used = getAskCount(gameId)
   if (used >= limit) {
-    throw new ApiRateLimitError('本局提问次数已用完', secondsUntilReset())
+    throw new ApiRateLimitError('本局提问次数已用完', secondsUntilReset(), undefined, 'ASK_LIMIT_REACHED')
   }
 
   incrementAsk(gameId)
   await sleep(280)
 
   return {
-    answer: answerQuestion(record.bundle.script, question, payload.act),
-    remaining: Math.max(0, limit - used - 1)
+    answer: answerQuestion(record.bundle.script, question, payload.actId),
+    remaining: Math.max(0, limit - used - 1),
+    actId: payload.actId,
+    askCount: used + 1
   }
 }
 
 function answerQuestion(script: ScriptPack, question: string, act: number): string {
-  const culprit = script.characters.find(character => character.id === script.truth.culpritId)
+  const truth = script.truth
+  const culprit = script.characters.find(character => character.id === truth?.culpritId)
   const currentAct = Math.max(1, Math.min(5, act))
 
   if (/谁|凶手|真凶|指认/.test(question)) {
@@ -187,12 +170,12 @@ function answerQuestion(script: ScriptPack, question: string, act: number): stri
   }
 
   if (/动机|为什么|为何/.test(question)) {
-    if (currentAct >= 3) return `动机藏在死者与他们的旧账里：${script.truth.motive}`
+    if (currentAct >= 3 && truth) return `动机藏在死者与他们的旧账里：${truth.motive}`
     return '动机还埋在证词里。试着追问每个人与死者的金钱、感情或旧怨。'
   }
 
   if (/手法|怎么|如何|杀死|作案|密室/.test(question)) {
-    if (currentAct >= 3) return `目前的线索更支持这样的作案方式：${script.truth.method}`
+    if (currentAct >= 3 && truth) return `目前的线索更支持这样的作案方式：${truth.method}`
     return '别先想复杂的手法。先确认死亡时间、现场出入口，以及谁有机会单独行动。'
   }
 
@@ -217,13 +200,14 @@ function answerQuestion(script: ScriptPack, question: string, act: number): stri
 export async function finishGame(gameId: string, payload: FinishPayload): Promise<FinishResponse> {
   requireUser()
   const record = getMockGame(gameId)
-  if (!record) throw new ApiError('对局不存在', 404)
-  if (!payload.accusedId) throw new ApiError('请选择你要指认的人', 400)
+  if (!record) throw new ApiError('对局不存在', 404, 'GAME_NOT_FOUND')
+  if (!payload.culpritId) throw new ApiError('请选择你要指认的人', 400, 'VALIDATION_FAILED')
 
+  const local = readProgress().games[gameId]
   const review = buildReview(record.bundle.script, {
-    accusedId: payload.accusedId,
-    clues: Array.isArray(payload.clueIds) ? payload.clueIds : [],
-    asked: typeof payload.asked === 'number' ? payload.asked : 0,
+    accusedId: payload.culpritId,
+    clues: local?.clues ?? [],
+    asked: local?.asked ?? getAskCount(gameId),
     actIndex: 4
   })
 

@@ -99,15 +99,17 @@ export interface ReviewInput {
 }
 
 export function computeScore(script: ScriptPack, input: ReviewInput): number {
-  const correct = input.accusedId === script.truth.culpritId
+  const correct = Boolean(script.truth) && input.accusedId === script.truth?.culpritId
   const clueScore = Math.min(30, input.clues.length * 5)
   const askScore = Math.min(10, Math.max(0, input.asked))
   return Math.min(100, 5 + clueScore + askScore + (correct ? 55 : 10))
 }
 
 export function buildReview(script: ScriptPack, input: ReviewInput): ReviewResult {
-  const correct = input.accusedId === script.truth.culpritId
-  const culprit = script.characters.find(character => character.id === script.truth.culpritId)
+  const truth = script.truth
+  if (!truth) throw new Error('该剧本没有本地真相，复盘请使用服务端 review')
+  const correct = input.accusedId === truth.culpritId
+  const culprit = script.characters.find(character => character.id === truth.culpritId)
   const accused = script.characters.find(character => character.id === input.accusedId)
 
   return {
@@ -117,13 +119,13 @@ export function buildReview(script: ScriptPack, input: ReviewInput): ReviewResul
     accusedName: accused?.name ?? '未知',
     culprit:
       culprit ?? {
-        id: script.truth.culpritId,
+        id: truth.culpritId,
         name: '未知',
         identity: '未知',
         age: '—',
         publicProfile: ''
       },
-    truth: script.truth,
+    truth,
     stats: {
       clues: input.clues.length,
       asked: input.asked,

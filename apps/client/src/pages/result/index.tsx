@@ -9,7 +9,7 @@ import PaperCard from '@/components/PaperCard'
 import ScreenShell from '@/components/ScreenShell'
 import Tag from '@/components/Tag'
 import TopBar from '@/components/TopBar'
-import { buildReview, type GameBundle } from '@/content'
+import { buildReview, type GameBundle, type ReviewResult } from '@/content'
 import { loadGameBundle } from '@/services/game'
 import { toErrorMessage } from '@/services/http'
 import { getGameProgress, type GameProgress } from '@/store/progress'
@@ -34,7 +34,8 @@ export default function ResultPage() {
     }
 
     let active = true
-    void loadGameBundle(gameId)
+    // 复盘优先从服务端拉取：服务端详情在结束后才带 review
+    void loadGameBundle(gameId, { preferRemote: true })
       .then(result => {
         if (!active) return
         setBundle(result.bundle)
@@ -61,13 +62,25 @@ export default function ResultPage() {
     )
   }
 
-  if (!bundle || !gameProgress || gameProgress.status !== 'finished') {
+  const review: ReviewResult | null =
+    gameProgress?.review ??
+    bundle?.review ??
+    (bundle && gameProgress && bundle.script.truth
+      ? buildReview(bundle.script, {
+          accusedId: gameProgress.accused ?? '',
+          clues: gameProgress.clues,
+          asked: gameProgress.asked,
+          actIndex: 4
+        })
+      : null)
+
+  if (!bundle || !review) {
     return (
       <ScreenShell align='top'>
         <TopBar title='复盘' onBack={goBack} />
         <EmptyState
           title='这局还没有复盘'
-          description={error || '本机没有找到该对局的指认记录。回到对局记录，或重新开一局。'}
+          description={error || '本机没有找到该对局的复盘记录，可能是服务端已清理或尚未结束。'}
           actionLabel='回看对局记录'
           onAction={() => replaceScreen(routes.records)}
         />
@@ -78,23 +91,18 @@ export default function ResultPage() {
     )
   }
 
-  const { script } = bundle
-  const accusedId = gameProgress.accused ?? ''
-  const review = buildReview(script, {
-    accusedId,
-    clues: gameProgress.clues,
-    asked: gameProgress.asked,
-    actIndex: 4
-  })
-  const correct = gameProgress.correct ?? review.correct
-  const score = gameProgress.score ?? review.score
-  const keyClues = script.clues.filter(clue => script.truth.keyClues.includes(clue.id))
+  const keyClues =
+    review.keyClues && review.keyClues.length > 0
+      ? review.keyClues
+      : bundle.script.clues.filter(clue => review.truth.keyClues.includes(clue.id))
+  const correct = review.correct
+  const score = review.score
 
   return (
     <ScreenShell align='top' className='result-page'>
       <TopBar
         title='复盘'
-        subtitle={script.title}
+        subtitle={bundle.script.title}
         onBack={() => replaceScreen(routes.home)}
       />
 
@@ -130,20 +138,21 @@ export default function ResultPage() {
           <Text className='result-page__culprit'>{review.culprit.name}</Text>
         </View>
         <Text className='result-page__culprit-role'>
-          {review.culprit.identity} · {review.culprit.age}
+          {review.culprit.identity}
+          {review.culprit.age && review.culprit.age !== '—' ? ` · ${review.culprit.age}` : ''}
         </Text>
 
         <View className='result-page__section'>
           <Text className='result-page__section-label'>动机</Text>
-          <Text className='result-page__section-text'>{review.truth.motive}</Text>
+          <Text className='result-page__section-text'>{review.truth.motive || '服务端未提供动机描述。'}</Text>
         </View>
         <View className='result-page__section'>
           <Text className='result-page__section-label'>手法</Text>
-          <Text className='result-page__section-text'>{review.truth.method}</Text>
+          <Text className='result-page__section-text'>{review.truth.method || '服务端未提供手法描述。'}</Text>
         </View>
         <View className='result-page__section'>
           <Text className='result-page__section-label'>复盘</Text>
-          <Text className='result-page__section-text'>{review.truth.review}</Text>
+          <Text className='result-page__section-text'>{review.summary || review.truth.review || '暂无复盘摘要。'}</Text>
         </View>
 
         {keyClues.length > 0 ? (

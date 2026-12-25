@@ -77,7 +77,7 @@ export function currentQuota(): QuotaInfo {
   const used = Object.values(readMockGames()).filter(
     record => record.owner === ownerKey() && record.createdDay === today
   ).length
-  const limit = user ? 3 : 1
+  const limit = user ? 5 : 1
   const reset = new Date()
   reset.setHours(24, 0, 0, 0)
 
@@ -87,7 +87,8 @@ export function currentQuota(): QuotaInfo {
     used,
     remaining: Math.max(0, limit - used),
     resetAt: reset.toISOString(),
-    scope: user ? 'user' : 'guest'
+    scope: user ? 'user' : 'guest',
+    unlimited: false
   }
 }
 

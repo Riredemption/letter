@@ -3,9 +3,10 @@ import { useCallback, useEffect, useState } from 'react'
 
 import {
   consumeOAuthCallback,
+  isDemoLoginAvailable,
   isMockAuthMode,
   restoreSession,
-  signInMock,
+  signInDemo,
   signInWithWechat,
   signOut
 } from '@/services/auth'
@@ -17,6 +18,7 @@ export interface UseAuthResult {
   isLoggedIn: boolean
   isGuest: boolean
   isMockMode: boolean
+  canDemoLogin: boolean
   busy: boolean
   error: string
   login: () => Promise<void>
@@ -73,7 +75,7 @@ export function useAuth(): UseAuthResult {
     setBusy(true)
     setError('')
     try {
-      await signInMock()
+      await signInDemo()
       setSession(readAuthSession())
     } catch (err) {
       setError(toErrorMessage(err))
@@ -93,6 +95,7 @@ export function useAuth(): UseAuthResult {
     isLoggedIn: Boolean(session.user),
     isGuest: !session.user,
     isMockMode: isMockAuthMode(),
+    canDemoLogin: isDemoLoginAvailable(),
     busy,
     error,
     login,

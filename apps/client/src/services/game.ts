@@ -2,7 +2,7 @@ import { themePresets, type GameBundle, type GameRecord, type ThemePreset } from
 import { readProgress, toLocalRecords } from '@/store/progress'
 import { readStorageValue, writeStorageValue } from '@/store/storage'
 
-import { apiCreateGame, apiFetchGame, apiFetchGames, apiFetchThemes } from './api'
+import { apiCreateGame, apiFetchGame, apiFetchGames, apiFetchThemes, isApiConfigured } from './api'
 import type { CreateGamePayload } from './api'
 
 const PACK_CACHE_KEY = 'scriptkill_pack_cache_v1'
@@ -54,6 +54,10 @@ export function readCachedThemes(): ThemePreset[] | null {
 
 /** 题材列表：远端失败时依次回退缓存、内置预设 */
 export async function loadThemes(): Promise<{ themes: ThemePreset[]; source: DataSource }> {
+  if (!isApiConfigured()) {
+    return { themes: themePresets, source: 'local' }
+  }
+
   try {
     const themes = await apiFetchThemes()
     if (Array.isArray(themes) && themes.length > 0) {
@@ -75,26 +79,36 @@ export async function createNewGame(payload: CreateGamePayload): Promise<GameBun
   return bundle
 }
 
-/** 剧本包：缓存优先（剧本内容不可变），未命中再请求远端；断网也能继续推理 */
-export async function loadGameBundle(gameId: string): Promise<{ bundle: GameBundle; source: DataSource }> {
+/** 剧本包：默认缓存优先（剧本内容不可变）；result 等需要复盘的页面可强制拉远端 */
+export async function loadGameBundle(
+  gameId: string,
+  options: { preferRemote?: boolean } = {}
+): Promise<{ bundle: GameBundle; source: DataSource }> {
   const cached = readCachedGame(gameId)
-  if (cached) return { bundle: cached, source: 'cache' }
+  if (cached && !options.preferRemote) return { bundle: cached, source: 'cache' }
 
   try {
     const bundle = await apiFetchGame(gameId)
     cacheGameBundle(bundle)
     return { bundle, source: 'remote' }
   } catch (error) {
+    if (cached) {
+      console.warn('[game] 远端剧本不可用，回退本地缓存', error)
+      return { bundle: cached, source: 'cache' }
+    }
     console.warn('[game] 远端不可用且没有本地缓存', error)
     throw error
   }
 }
 
-/** 对局记录：远端失败时退回本地进度生成的记录 */
+/** 对局记录：服务端 {items} 由 api 层取数组；失败时退回本地进度 */
 export async function loadGameRecords(): Promise<{ records: GameRecord[]; source: DataSource }> {
+  if (!isApiConfigured()) {
+    return { records: toLocalRecords(readProgress()), source: 'local' }
+  }
   try {
     const records = await apiFetchGames()
-    return { records, source: 'remote' }
+    return { records: Array.isArray(records) ? records : [], source: 'remote' }
   } catch (error) {
     console.warn('[games] 对局记录加载失败，使用本地进度', error)
     return { records: toLocalRecords(readProgress()), source: 'local' }

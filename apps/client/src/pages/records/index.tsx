@@ -3,6 +3,7 @@ import { useDidShow } from '@tarojs/taro'
 import { useCallback, useEffect, useState } from 'react'
 
 import EmptyState from '@/components/EmptyState'
+import ErrorBoundary from '@/components/ErrorBoundary'
 import LoadingState from '@/components/LoadingState'
 import PaperCard from '@/components/PaperCard'
 import ScreenShell from '@/components/ScreenShell'
@@ -56,7 +57,7 @@ export default function RecordsPage() {
     <ScreenShell align='top' className='records-page'>
       <TopBar
         title='对局记录'
-        subtitle={source === 'local' ? '断网回退 · 本机档案' : '账号下的推理档案'}
+        subtitle={source === 'local' ? '本地档案（Mock / 断网回退）' : '账号下的推理档案'}
         onBack={goBack}
       />
 
@@ -80,39 +81,46 @@ export default function RecordsPage() {
           onAction={() => replaceScreen(routes.themes)}
         />
       ) : (
-        <View className='records-page__list'>
-          {records.map(record => (
-            <PaperCard
-              key={record.id}
-              tone='night'
-              className='records-page__item'
-            >
-              <View onClick={() => openRecord(record)}>
-                <View className='records-page__head'>
-                  <Text className='records-page__title'>{record.title}</Text>
-                  <Tag tone={record.status === 'finished' ? 'jade' : 'gold'}>
-                    {record.status === 'finished' ? '已完结' : '进行中'}
-                  </Tag>
+        <ErrorBoundary>
+          <View className='records-page__list'>
+            {records.map(record => (
+              <PaperCard
+                key={record.id}
+                tone='night'
+                className='records-page__item'
+              >
+                <View onClick={() => openRecord(record)}>
+                  <View className='records-page__head'>
+                    <Text className='records-page__title'>{record.title}</Text>
+                    <Tag tone={record.status === 'finished' ? 'jade' : 'gold'}>
+                      {record.status === 'finished' ? '已完结' : '进行中'}
+                    </Tag>
+                  </View>
+                  <Text className='records-page__meta'>
+                    {record.themeTitle} · 第 {record.actReached} / 5 幕 ·{' '}
+                    {formatDate(record.finishedAt ?? record.createdAt)}
+                  </Text>
+                  <View className='records-page__foot'>
+                    {record.status === 'finished' ? (
+                      <>
+                        <Text className='records-page__score'>
+                          {typeof record.score === 'number' ? `${record.score} 分` : '复盘待同步'}
+                        </Text>
+                        {typeof record.correct === 'boolean' ? (
+                          <Text className={`records-page__verdict ${record.correct ? 'is-correct' : 'is-wrong'}`}>
+                            {record.correct ? '指认正确' : '指认错误'}
+                          </Text>
+                        ) : null}
+                      </>
+                    ) : (
+                      <Text className='records-page__continue'>继续推理 ›</Text>
+                    )}
+                  </View>
                 </View>
-                <Text className='records-page__meta'>
-                  {record.themeTitle} · 第 {record.actReached} / 5 幕 · {formatDate(record.finishedAt ?? record.createdAt)}
-                </Text>
-                <View className='records-page__foot'>
-                  {record.status === 'finished' ? (
-                    <>
-                      <Text className='records-page__score'>{record.score ?? 0} 分</Text>
-                      <Text className={`records-page__verdict ${record.correct ? 'is-correct' : 'is-wrong'}`}>
-                        {record.correct ? '指认正确' : '指认错误'}
-                      </Text>
-                    </>
-                  ) : (
-                    <Text className='records-page__continue'>继续推理 ›</Text>
-                  )}
-                </View>
-              </View>
-            </PaperCard>
-          ))}
-        </View>
+              </PaperCard>
+            ))}
+          </View>
+        </ErrorBoundary>
       )}
     </ScreenShell>
   )

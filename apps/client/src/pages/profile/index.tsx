@@ -47,12 +47,18 @@ export default function ProfilePage() {
   const initial = (profile?.nickname ?? '游').slice(0, 1)
 
   const handleLogin = () => {
-    if (auth.isMockMode) {
+    if (auth.canDemoLogin) {
       void auth.loginDemo()
       return
     }
     void auth.login()
   }
+
+  const loginLabel = auth.isMockMode
+    ? '离线体验登录（Mock）'
+    : auth.canDemoLogin
+      ? '开发演示登录'
+      : '微信登录'
 
   const logout = async () => {
     const result = await Taro.showModal({
@@ -112,13 +118,17 @@ export default function ProfilePage() {
           </AppButton>
         ) : (
           <AppButton className='profile-page__auth-action' onClick={handleLogin} disabled={auth.busy}>
-            {auth.busy ? '正在登录…' : auth.isMockMode ? '离线体验登录（Mock）' : '微信登录'}
+            {auth.busy ? '正在登录…' : loginLabel}
           </AppButton>
         )}
 
         {auth.isMockMode ? (
           <Text className='profile-page__mock-note'>
             当前未配置后端，登录态、额度与记录都存在本机；用于串联完整交互。
+          </Text>
+        ) : auth.canDemoLogin ? (
+          <Text className='profile-page__mock-note'>
+            桌面 H5 可使用「开发演示登录」，通过服务端微信 Mock 驱动获取真实令牌。
           </Text>
         ) : null}
       </PaperCard>
@@ -129,13 +139,19 @@ export default function ProfilePage() {
           <Tag tone='gold'>每日 00:00 重置</Tag>
         </View>
         <View className='profile-page__quota-row'>
-          <Text className='profile-page__quota-value'>{quota ? quota.remaining : '—'}</Text>
-          <Text className='profile-page__quota-total'>/ {quota ? quota.limit : '—'} 局</Text>
+          <Text className='profile-page__quota-value'>
+            {quota?.unlimited ? '不限' : quota ? quota.remaining : '—'}
+          </Text>
+          <Text className='profile-page__quota-total'>
+            {quota?.unlimited ? '局' : `/ ${quota ? quota.limit : '—'} 局`}
+          </Text>
         </View>
         <Text className='profile-page__quota-desc'>
-          {quota?.scope === 'guest'
-            ? '游客每日 1 局；登录后每日 3 局，并可同步进度与记录。'
-            : '额度用于 AI 生成剧本；已用完时可等次日重置。'}
+          {quota?.unlimited
+            ? '当前账号额度不限（服务端 unlimited）。'
+            : quota?.scope === 'guest'
+              ? '游客试玩每日 1 局；登录后使用服务端每日额度，并可同步进度与记录。'
+              : '额度来自 GET /api/quota，按 Asia/Shanghai 自然日重置。'}
         </Text>
       </PaperCard>
 
@@ -168,7 +184,7 @@ export default function ProfilePage() {
         </View>
       </View>
 
-      <Text className='profile-page__version'>MIST THEATER · CLIENT 0.2.0</Text>
+      <Text className='profile-page__version'>MIST THEATER · CLIENT 0.3.0</Text>
     </ScreenShell>
   )
 }

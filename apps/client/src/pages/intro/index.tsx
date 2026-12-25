@@ -96,13 +96,15 @@ export default function IntroPage() {
 
       <PaperCard className='intro-page__story'>
         <Text className='intro-page__section'>背景</Text>
-        <Text className='intro-page__body'>{script.background}</Text>
+        <Text className='intro-page__body'>{script.background || '背景资料暂缺。'}</Text>
 
-        <View className='intro-page__victim'>
-          <Text className='intro-page__victim-label'>死者</Text>
-          <Text className='intro-page__victim-name'>{script.victim}</Text>
-          <Text className='intro-page__victim-desc'>{script.victimProfile}</Text>
-        </View>
+        {script.victim || script.victimProfile ? (
+          <View className='intro-page__victim'>
+            <Text className='intro-page__victim-label'>死者</Text>
+            <Text className='intro-page__victim-name'>{script.victim || '案件相关人'}</Text>
+            <Text className='intro-page__victim-desc'>{script.victimProfile}</Text>
+          </View>
+        ) : null}
       </PaperCard>
 
       <View className='intro-page__cast-head'>
@@ -111,7 +113,7 @@ export default function IntroPage() {
       </View>
 
       <View className='intro-page__cast'>
-        {script.characters.map(character => (
+        {(Array.isArray(script.characters) ? script.characters : []).map(character => (
           <PaperCard key={character.id} tone='night' className='intro-page__character'>
             <View className='intro-page__character-head'>
               <Text className='intro-page__character-name'>{character.name}</Text>

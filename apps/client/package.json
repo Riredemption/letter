@@ -1,6 +1,6 @@
 {
   "name": "@letter/client",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "「AI 剧本杀」微信小程序 + H5 双端客户端 MVP（Taro 4 + React 18 + TypeScript）",
   "scripts": {

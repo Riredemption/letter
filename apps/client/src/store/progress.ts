@@ -1,4 +1,4 @@
-import type { ChatMessage, GameBundle, GameRecord } from '@/content'
+import type { ChatMessage, GameBundle, GameRecord, ReviewResult } from '@/content'
 
 import { readStorageValue, writeStorageValue } from './storage'
 
@@ -18,6 +18,8 @@ export interface GameProgress {
   accused?: string
   score?: number
   correct?: boolean
+  /** 服务端复盘结果，跨刷新/跨端下也能直接展示 */
+  review?: ReviewResult
   asked: number
   messages: ChatMessage[]
   updatedAt: string
@@ -80,6 +82,10 @@ function normalizeGame(raw: unknown): GameProgress | null {
     accused: typeof game.accused === 'string' ? game.accused : undefined,
     score: typeof game.score === 'number' ? game.score : undefined,
     correct: typeof game.correct === 'boolean' ? game.correct : undefined,
+    review:
+      game.review && typeof game.review === 'object' && typeof game.review.score === 'number'
+        ? game.review
+        : undefined,
     asked: typeof game.asked === 'number' ? Math.max(0, Math.round(game.asked)) : 0,
     messages: normalizeMessages(game.messages),
     updatedAt: typeof game.updatedAt === 'string' ? game.updatedAt : nowIso()

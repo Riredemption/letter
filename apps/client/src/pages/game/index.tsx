@@ -14,9 +14,10 @@ import TopBar from '@/components/TopBar'
 import type { GameBundle, SearchSpot, Testimony } from '@/content'
 import { useAuth } from '@/hooks/useAuth'
 import { apiFinishGame } from '@/services/api'
-import { loadGameBundle } from '@/services/game'
+import { cacheGameBundle, loadGameBundle } from '@/services/game'
 import { toErrorMessage } from '@/services/http'
-import { getOrCreateGameProgress, saveGameProgress, type GameProgress } from '@/store/progress'
+import { pushProgress } from '@/services/progress'
+import { getOrCreateGameProgress, readProgress, saveGameProgress, type GameProgress } from '@/store/progress'
 import { goBack, pushScreen, replaceScreen } from '@/utils/navigation'
 import { routes } from '@/utils/routes'
 
@@ -50,6 +51,10 @@ export default function GamePage() {
     void loadGameBundle(gameId)
       .then(result => {
         if (!active) return
+        if (result.bundle.game.status === 'finished') {
+          replaceScreen(routes.result, { id: gameId })
+          return
+        }
         const saved = getOrCreateGameProgress(result.bundle)
         setBundle(result.bundle)
         setGameProgress(saved)
@@ -70,6 +75,12 @@ export default function GamePage() {
   useEffect(() => {
     if (gameProgress) saveGameProgress(gameProgress)
   }, [gameProgress])
+
+  // 幕数/状态变化时把进度同步到服务端（本地已先行写入；失败静默）
+  useEffect(() => {
+    if (!gameProgress) return
+    void pushProgress(readProgress())
+  }, [gameProgress?.actIndex, gameProgress?.status])
 
   useEffect(() => {
     if (gameProgress?.status === 'finished' && gameId) {
@@ -110,9 +121,22 @@ export default function GamePage() {
   }
 
   const { script } = bundle
-  const act = script.acts[Math.min(script.acts.length - 1, gameProgress.actIndex)]
-  const spots = act.spots ?? []
-  const testimonies = act.testimonies ?? []
+  const act = script.acts[Math.min(Math.max(0, script.acts.length - 1), gameProgress.actIndex)]
+  if (!act) {
+    return (
+      <ScreenShell align='top'>
+        <TopBar title='剧本' onBack={goBack} />
+        <EmptyState
+          title='这一幕缺失'
+          description='剧本结构不完整，请返回剧本开场或重新开一局。'
+          actionLabel='回到首页'
+          onAction={() => replaceScreen(routes.home)}
+        />
+      </ScreenShell>
+    )
+  }
+  const spots = Array.isArray(act.spots) ? act.spots : []
+  const testimonies = Array.isArray(act.testimonies) ? act.testimonies : []
   const foundClues = script.clues.filter(clue => gameProgress.clues.includes(clue.id))
   const investigationDone = spots.every(spot => gameProgress.searched.includes(spot.id))
   const discussionDone = testimonies.every(item => gameProgress.pressed.includes(item.id))
@@ -158,9 +182,7 @@ export default function GamePage() {
     setError('')
     try {
       const response = await apiFinishGame(gameId, {
-        accusedId: selectedSuspect,
-        clueIds: gameProgress.clues,
-        asked: gameProgress.asked
+        culpritId: selectedSuspect
       })
       updateProgress(current => ({
         ...current,
@@ -168,8 +190,10 @@ export default function GamePage() {
         accused: selectedSuspect,
         score: response.review.score,
         correct: response.review.correct,
+        review: response.review,
         actIndex: 4
       }))
+      cacheGameBundle({ ...bundle, game: response.game, review: response.review })
     } catch (err) {
       setError(toErrorMessage(err))
     } finally {
@@ -353,8 +377,9 @@ export default function GamePage() {
         busy={auth.busy}
         error={auth.error}
         mockMode={auth.isMockMode}
+        demoLogin={auth.canDemoLogin}
         onLogin={() => {
-          if (auth.isMockMode) {
+          if (auth.canDemoLogin) {
             void auth.loginDemo()
             return
           }

@@ -31,6 +31,22 @@
   color: $color-gold-soft;
 }
 
+.themes-page__mode-item.is-disabled {
+  opacity: 0.5;
+}
+
+.themes-page__source {
+  display: block;
+  margin: -10px 0 26px;
+  padding: 18px 24px;
+  border-left: 4px solid rgba(230, 205, 143, 0.4);
+  border-radius: 0 $radius-cell $radius-cell 0;
+  background: rgba(230, 205, 143, 0.06);
+  color: $color-gold-soft;
+  font-size: 23px;
+  line-height: 1.7;
+}
+
 .themes-page__list {
   display: flex;
   flex-direction: column;
@@ -188,6 +204,13 @@
   display: flex;
   flex-wrap: wrap;
   gap: 14px;
+}
+
+.themes-page__styles-hint {
+  display: block;
+  margin-top: 14px;
+  color: $color-text-faint;
+  font-size: 22px;
 }
 
 .themes-page__style {

@@ -1,6 +1,6 @@
 {
   "name": "@letter/server",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "letter 后端服务：微信授权登录、AI 剧本杀对局、每日额度与进度同步，供微信小程序 + H5 双端调用",

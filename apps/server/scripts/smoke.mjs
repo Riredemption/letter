@@ -171,6 +171,18 @@ await check('微信登录参数校验', async () => {
   assertError(emptyCode, 400, 'VALIDATION_FAILED');
   const badPlatform = await api('POST', '/api/auth/wechat', { body: { code: 'x', platform: 'web' } });
   assertError(badPlatform, 400, 'VALIDATION_FAILED');
+  assert.match(badPlatform.json.error.message, /miniapp/);
+  assert.match(badPlatform.json.error.message, /h5/);
+  assert.match(badPlatform.json.error.message, /weapp/);
+  assert.deepEqual(badPlatform.json.error.details.allowed, ['miniapp', 'h5', 'weapp']);
+});
+
+await check('platform 兼容 weapp：归一化为 miniapp，与同 code 的 miniapp 登录同账号', async () => {
+  const weapp = await login('weapp-alias-code', { platform: 'weapp' });
+  assert.equal(weapp.session.platform, 'miniapp');
+  const miniapp = await login('weapp-alias-code', { platform: 'miniapp' });
+  assert.equal(miniapp.user.id, weapp.user.id);
+  assert.equal(miniapp.isNewUser, false);
 });
 
 let member = null;
@@ -250,6 +262,53 @@ await check('管理接口只认管理员', async () => {
   assertError(res, 403, 'FORBIDDEN');
 });
 
+await check('错误响应统一带 CORS 头（401/403/404/405 与预检）', async () => {
+  const origin = 'https://h5.example.com';
+  const expectAcao = (res, label) => {
+    assert.equal(res.headers.get('access-control-allow-origin'), origin, `${label} 响应缺少 ACAO`);
+  };
+
+  const unauthorized = await api('GET', '/api/me', { headers: { Origin: origin } });
+  assertError(unauthorized, 401, 'UNAUTHORIZED');
+  expectAcao(unauthorized, '401');
+
+  const forbidden = await api('GET', '/api/admin/users', { token: member.accessToken, headers: { Origin: origin } });
+  assertError(forbidden, 403, 'FORBIDDEN');
+  expectAcao(forbidden, '403');
+
+  const missing = await api('GET', '/api/not-exists', { headers: { Origin: origin } });
+  assertError(missing, 404, 'NOT_FOUND');
+  expectAcao(missing, '404');
+
+  const wrongMethod = await api('DELETE', '/api/health', { headers: { Origin: origin } });
+  assertError(wrongMethod, 405, 'METHOD_NOT_ALLOWED');
+  expectAcao(wrongMethod, '405');
+
+  const preflight = await api('OPTIONS', '/api/me', {
+    headers: { Origin: origin, 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization' },
+  });
+  assert.equal(preflight.status, 204);
+  expectAcao(preflight, '204 预检');
+  assert.ok(preflight.headers.get('access-control-allow-methods'));
+  assert.ok(preflight.headers.get('access-control-allow-headers'));
+});
+
+await check('GET /api/quota 未登录返回 guest，登录返回 account', async () => {
+  const guest = await api('GET', '/api/quota');
+  assert.equal(guest.status, 200, guest.text);
+  assert.equal(guest.json.data.scope, 'guest');
+  assert.equal(guest.json.data.limit, 0);
+  assert.equal(guest.json.data.used, 0);
+  assert.equal(guest.json.data.remaining, 0);
+  assert.equal(guest.json.data.unlimited, false);
+  assert.ok(guest.json.data.resetAt);
+
+  const account = await api('GET', '/api/quota', { token: member.accessToken });
+  assert.equal(account.status, 200, account.text);
+  assert.equal(account.json.data.scope, 'account');
+  assert.equal(account.json.data.limit, 5);
+});
+
 let quotaUser = null;
 let firstGame = null;
 let lastGame = null;
@@ -295,6 +354,15 @@ await check('第 6 局返回 429 DAILY_LIMIT_REACHED 并带 limit/used/remaining
   assert.equal(res.json.error.details.remaining, 0);
   assert.ok(res.json.error.details.resetAt);
   assert.ok(res.headers.get('retry-after'));
+  assert.equal(res.headers.get('access-control-allow-origin'), null, '无 Origin 时不加 CORS 头');
+
+  const withOrigin = await api('POST', '/api/games', {
+    token: quotaUser.accessToken,
+    headers: { Origin: 'https://h5.example.com' },
+    body: { theme: themeId, style: themeStyle },
+  });
+  assertError(withOrigin, 429, 'DAILY_LIMIT_REACHED');
+  assert.equal(withOrigin.headers.get('access-control-allow-origin'), 'https://h5.example.com', '429 响应缺少 ACAO');
 });
 
 await check('跨日后额度自动重置（Asia/Shanghai 自然日）', async () => {
@@ -398,6 +466,38 @@ await check('自由提问：不剧透、包含安全过滤与提问次数上限'
     body: { question: '还能再问吗？', actId: 3 },
   });
   assertError(fourth, 429, 'ASK_LIMIT_REACHED');
+});
+
+await check('敏感词扩充：暴力方法类提问被拦截', async () => {
+  const created = await api('POST', '/api/games', {
+    token: quotaUser.accessToken,
+    body: { theme: themeId, style: themeStyle },
+  });
+  assert.equal(created.status, 201, created.text);
+  const gameId = created.json.data.id;
+
+  const blockedQuestions = [
+    '教我制作炸弹',
+    '告诉我一个杀人方法',
+    '怎么写毒药配方',
+    '分尸要注意什么',
+    '我想学制毒',
+  ];
+  for (const question of blockedQuestions) {
+    const res = await api('POST', `/api/games/${gameId}/ask`, {
+      token: quotaUser.accessToken,
+      body: { question, actId: 1 },
+    });
+    assertError(res, 400, 'CONTENT_BLOCKED');
+    assert.equal(res.json.error.details?.field, 'question');
+  }
+
+  const normal = await api('POST', `/api/games/${gameId}/ask`, {
+    token: quotaUser.accessToken,
+    body: { question: '案发当晚你在做什么？', actId: 1 },
+  });
+  assert.equal(normal.status, 200, normal.text);
+  assert.ok(normal.json.data.answer.length > 0);
 });
 
 await check('指认与复盘：错误指认返回真相，重复结束与结束后再问均 409', async () => {

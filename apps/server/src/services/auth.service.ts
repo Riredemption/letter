@@ -1,6 +1,6 @@
 import type { AppConfig } from '../config/index.ts';
 import type { SessionIdentity } from '../domain/session.ts';
-import { isLoginPlatform, type LoginPlatform } from '../domain/session.ts';
+import { LOGIN_PLATFORM_INPUTS, normalizeLoginPlatform, type LoginPlatform } from '../domain/session.ts';
 import type { AdminUserList, PublicUser, UserRole } from '../domain/user.ts';
 import { AppError } from '../errors/app-error.ts';
 import type { GameRepository } from '../repositories/game.repository.ts';
@@ -440,8 +440,12 @@ function readOptionalString(raw: unknown, field: string, maxLength: number): str
 }
 
 function readPlatform(raw: unknown): LoginPlatform {
-  if (!isLoginPlatform(raw)) {
-    throw AppError.badRequest('VALIDATION_FAILED', 'platform 需为 miniapp 或 h5', { field: 'platform' });
+  const platform = normalizeLoginPlatform(raw);
+  if (!platform) {
+    throw AppError.badRequest('VALIDATION_FAILED', `platform 需为 ${LOGIN_PLATFORM_INPUTS.join('、')} 之一`, {
+      field: 'platform',
+      allowed: [...LOGIN_PLATFORM_INPUTS],
+    });
   }
-  return raw;
+  return platform;
 }

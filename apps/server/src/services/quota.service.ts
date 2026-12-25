@@ -26,9 +26,13 @@ export class QuotaService {
     this.clock = deps.clock;
   }
 
-  async status(identity: SessionIdentity): Promise<QuotaView> {
+  /** 未登录访问返回 scope=guest：不发放额度，前端据此提示登录 */
+  async status(identity: SessionIdentity | null): Promise<QuotaView> {
     const now = this.clock.now();
     const day = quotaDay(now);
+    if (!identity) {
+      return { scope: 'guest', limit: 0, used: 0, remaining: 0, resetAt: day.resetAt, date: day.date, unlimited: false };
+    }
     const record = await this.quota.get(identity.userId, day.date);
     return this.toView(day, record?.used ?? 0, identity);
   }
@@ -81,6 +85,7 @@ export class QuotaService {
   private toView(day: { date: string; resetAt: string }, used: number, identity: SessionIdentity): QuotaView {
     const limit = this.config.quota.dailyLimit;
     return {
+      scope: 'account',
       limit,
       used,
       remaining: Math.max(limit - used, 0),

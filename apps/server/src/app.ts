@@ -61,6 +61,12 @@ const PUBLIC_PATHS = new Set([
   `${API_PREFIX}/auth/refresh`,
 ]);
 
+/**
+ * 匿名可访问、但带 Bearer 时按登录身份返回的接口：
+ * GET /api/quota 未登录返回 scope=guest，登录返回 scope=account。
+ */
+const OPTIONAL_AUTH_PATHS = new Set([`${API_PREFIX}/quota`]);
+
 export interface AppOptions {
   /** 注入时钟，便于测试跨日额度、access 过期与注销冷静期 */
   clock?: Clock;
@@ -183,11 +189,22 @@ async function handleRequest(
   let status = 500;
   let loggedPath = req.url ?? '/';
 
+  // CORS 头对所有响应生效（含 4xx/5xx、404/405、预检），否则浏览器会把失败当网络错误。
+  // 白名单外来源在计算时抛错：此时不回显来源，只记录错误，进入主流程后按 403 返回。
+  let corsHeaders: Record<string, string> = {};
+  let corsError: unknown = null;
+  try {
+    corsHeaders = corsHeadersFor(req, config.cors);
+  } catch (error) {
+    corsError = error;
+  }
+
   const finish = (result: ApiResult): void => {
     status = result.status;
     sendJson(res, result.status, result.body, {
       'X-Request-Id': requestId,
       'Cache-Control': 'no-store',
+      ...corsHeaders,
       ...result.headers,
     });
   };
@@ -195,13 +212,14 @@ async function handleRequest(
   let principal: Principal | null = null;
 
   try {
+    if (corsError) throw corsError;
+
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
     loggedPath = url.pathname;
     const method = (req.method ?? 'GET').toUpperCase();
-    const corsHeaders = corsHeadersFor(req, config.cors);
 
     if (method === 'OPTIONS') {
-      finish({ status: 204, body: undefined, headers: { ...corsHeaders, ...preflightHeaders(config.cors) } });
+      finish({ status: 204, body: undefined, headers: preflightHeaders(config.cors) });
       return;
     }
 
@@ -211,7 +229,10 @@ async function handleRequest(
 
     // 先匹配路由，避免未登录时把 404 报成 401
     const matched = router.resolve(method, url.pathname);
-    if (!PUBLIC_PATHS.has(url.pathname)) {
+    if (OPTIONAL_AUTH_PATHS.has(url.pathname) && method === 'GET') {
+      // 可选鉴权：带 Bearer 时校验失败照常报 401；未带则按匿名身份处理
+      principal = req.headers.authorization ? await resolvePrincipal(req, authService) : null;
+    } else if (!PUBLIC_PATHS.has(url.pathname)) {
       principal = await resolvePrincipal(req, authService);
     }
 
@@ -229,8 +250,7 @@ async function handleRequest(
       clientIp: getClientIp(req, config.http.trustProxy),
     };
 
-    const result = await matched.handler(ctx);
-    finish({ ...result, headers: { ...corsHeaders, ...(result.headers ?? {}) } });
+    finish(await matched.handler(ctx));
   } catch (error) {
     const mapped = mapError(error, requestId, logger);
     finish({ status: mapped.status, body: mapped.body, headers: mapped.headers });

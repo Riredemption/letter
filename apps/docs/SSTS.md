@@ -2,9 +2,9 @@
 
 | 项 | 值 |
 | --- | --- |
-| 文档版本 | v0.3 |
-| 对应服务版本 | `@letter/server` 0.3.0 |
-| 更新日期 | 2026-12-17 |
+| 文档版本 | v0.3.1 |
+| 对应服务版本 | `@letter/server` 0.3.1 |
+| 更新日期 | 2026-12-25 |
 | 状态 | 后端 MVP 设计基线（可落地开发） |
 
 > 状态标注：**【已实现】** 代码与冒烟测试均已覆盖；**【待改进】** 代码存在但有明确缺口；**【规划】** 尚未实现的目标设计。与代码冲突处按「目标设计」描述并显式标注。
@@ -30,6 +30,7 @@ AI 引导的个性化剧本杀：玩家选择题材与风格，服务端调用�
 | AI 适配器：OpenAI 兼容（DeepSeek 预设 / Qwen / 本地）、mock、结构校验、安全过滤 | 【已实现】 |
 | 匿名设备进度、登录合并 | 【已实现】 |
 | CORS 生产收紧、Postgres 可选驱动、注销 15 天冷静期 | 【已实现】 |
+| 联调修复：全响应 CORS 头、`platform` 兼容 `weapp`、额度 `scope`、敏感词与防剧透扩充 | 【已实现】 |
 | 手机号 + 短信验证码登录 | 【已退场】 |
 | 好友房（2–4 人） | 【规划】 |
 | 订阅消息、支付、实名认证 | 【规划】 |
@@ -314,7 +315,8 @@ src/
 | --- | --- | --- | --- |
 | `/api/health`、`/api/content`、`/api/themes` | 允许 | 允许 | 允许 |
 | `/api/auth/wechat`、`/api/auth/refresh` | 允许 | 允许 | 允许 |
-| `/api/auth/logout`、`/api/me`、`/api/quota*`、`/api/games*`、`/api/progress/merge` | 401 | 允许 | 允许 |
+| `/api/quota` GET | 允许（`scope=guest`） | 允许 | 允许 |
+| `/api/quota/consume`、`/api/auth/logout`、`/api/me`、`/api/games*`、`/api/progress/merge` | 401 | 允许 | 允许 |
 | `/api/progress` GET/PUT | 需 `X-Device-Id` | 允许 | 允许 |
 | `/api/admin/users` | 401 | 403 | 允许 |
 
@@ -322,7 +324,7 @@ src/
 
 | 方法 | 路径 | 请求 | 成功 | 主要错误 |
 | --- | --- | --- | --- | --- |
-| POST | `/api/auth/wechat` | `code, platform(miniapp\|h5), deviceId?, deviceName?, nickname?, avatarUrl?` | 200 `{tokenType, accessToken, refreshToken, accessExpiresAt, refreshExpiresAt, isNewUser, user, session, progress}` | 400 `VALIDATION_FAILED`；401 `WECHAT_CODE_INVALID`；403 `FORBIDDEN`；503 `WECHAT_UNAVAILABLE` |
+| POST | `/api/auth/wechat` | `code, platform(miniapp\|h5\|weapp), deviceId?, deviceName?, nickname?, avatarUrl?` | 200 `{tokenType, accessToken, refreshToken, accessExpiresAt, refreshExpiresAt, isNewUser, user, session, progress}` | 400 `VALIDATION_FAILED`；401 `WECHAT_CODE_INVALID`；403 `FORBIDDEN`；503 `WECHAT_UNAVAILABLE` |
 | POST | `/api/auth/refresh` | `refreshToken` | 200 同登录令牌 + `user/session` | 401 `SESSION_EXPIRED` |
 | POST | `/api/auth/logout` | 无（Bearer） | 204 | 401 |
 | GET | `/api/me` | 无（Bearer） | 200 `PublicUser` | 401 |
@@ -330,11 +332,13 @@ src/
 
 `PublicUser`：`id, nickname, avatarUrl, role, status, openidMasked, createdAt, lastLoginAt, deletionScheduledAt`。
 
+`platform` 的 `weapp` 是 `miniapp` 的等价别名（归一化后落库），非法值在 `message` 与 `details.allowed` 中列出 `miniapp/h5/weapp`。
+
 ### 5.4 额度接口【已实现】
 
 | 方法 | 路径 | 请求 | 成功 |
 | --- | --- | --- | --- |
-| GET | `/api/quota` | — | 200 `{limit, used, remaining, resetAt, date, unlimited}` |
+| GET | `/api/quota` | Bearer 可选 | 200 `{scope, limit, used, remaining, resetAt, date, unlimited}`；未登录 `scope=guest` 且 `limit/used/remaining=0` |
 | POST | `/api/quota/consume` | — | 200 同上（`consumed=true` 由服务内部返回；接口只返回额度视图） |
 
 超限：`429 DAILY_LIMIT_REACHED`，`details: {limit, used, remaining:0, resetAt}`，带 `Retry-After`。
@@ -552,7 +556,8 @@ MVP 不采集手机号与实名信息；如需合规要求，另立方案（不�
 ### 7.9 内容合规与 AI 安全【已实现】
 
 - 题材/风格白名单；
-- 输入输出敏感词过滤；
+- 输入输出敏感词过滤：色情、自我伤害、暴力方法与作案手段（炸弹/炸药配方/枪支改装/杀人方法/分尸/投毒方法/制毒等），提问命中返回 `400 CONTENT_BLOCKED`；
+- 防剧透：输出出现「凶手是/真凶就是/幕后黑手是/culprit is」等标记且含真凶姓名时，替换为主持人引导语；
 - 主持人 prompt 明确不剧透、不替玩家推理；
 - 复盘由服务端模板生成，避免模型编造真相。
 
@@ -605,6 +610,7 @@ CDN/网关 ─▶ letter-server（N 实例，无状态）
 
 - 生产必须配置白名单；带凭证时不回显 `*`。
 - 无 Origin 的请求（小程序、服务端）直接放行。
+- CORS 头在统一响应出口统一写入：200、4xx/5xx、404/405 与 `OPTIONS` 预检响应都带 `Access-Control-Allow-Origin`，避免浏览器把业务失败误报成网络错误；白名单外来源不回显且返回 `403 FORBIDDEN_ORIGIN`。
 
 ### 8.5 数据库与备份【待改进】
 
@@ -646,23 +652,24 @@ CDN/网关 ─▶ letter-server（N 实例，无状态）
 
 | 层级 | 内容 | 现状 |
 | --- | --- | --- |
-| 冒烟（进程内 + 临时 SQLite） | 登录、令牌、额度、游戏、进度、加密落库、冷静期、重启 | 【已实现】29 项 |
+| 冒烟（进程内 + 临时 SQLite） | 登录、令牌、额度、游戏、进度、加密落库、冷静期、重启 | 【已实现】33 项 |
 | 单元测试 | 剧本校验、进度合并、额度日计算 | 【待改进】 |
 | 集成测试 | Postgres 真实实例 | 【待改进】 |
 | 端到端 | 小程序/H5 真机全流程 | 【待改进】 |
 
 ### 9.2 冒烟覆盖（`npm run smoke`）
 
-1. 微信 mock 登录、参数校验、管理员提升、非管理员 403；
+1. 微信 mock 登录、参数校验（含 `weapp` 别名与非法值提示）、管理员提升、非管理员 403；
 2. access + refresh 轮换、旧 access 失效、旧 refresh 重放吊销整族；
 3. 3 设备上限踢最旧；
-4. 额度：5 次成功、第 6 次 429（含 limit/used/remaining/resetAt）、跨日重置（注入时钟）、管理员豁免、8 并发只放行 5；
-5. 游戏：创建、结构（3 NPC / 5 幕 / ≥5 线索）、不下发 truth、列表、越权 404、提问、安全过滤、提问上限、结束 409、复盘正确/错误；
+4. 额度：`scope=guest/account`、5 次成功、第 6 次 429（含 limit/used/remaining/resetAt）、跨日重置（注入时钟）、管理员豁免、8 并发只放行 5；
+5. 游戏：创建、结构（3 NPC / 5 幕 / ≥5 线索）、不下发 truth、列表、越权 404、提问、安全过滤（色情 + 暴力方法类敏感词）、提问上限、结束 409、复盘正确/错误；
 6. 进度：匿名读写、缺设备号 401、登录自动合并、手动合并幂等；
 7. 注销：冷静期、期内撤销、到期物理删除；
 8. 加密落库：数据库文件中无 openid 明文；
 9. 登出失效、access 过期 + refresh 续期、重启持久化；
-10. 生产配置守卫。
+10. 生产配置守卫；
+11. CORS：白名单内回显、白名单外 403，且 401/403/404/405/429 与预检响应均带 `Access-Control-Allow-Origin`。
 
 ### 9.3 并发与跨日
 

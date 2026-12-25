@@ -1,5 +1,10 @@
+/** 额度所属身份：guest 为未登录访问（不发放额度），account 为登录用户 */
+export type QuotaScope = 'guest' | 'account';
+
 /** 每日免费额度：MVP 阶段每用户每天最多 5 局 */
 export interface QuotaView {
+  /** guest 表示未登录，此时 limit/used/remaining 均为 0 */
+  scope: QuotaScope;
   /** 当日额度上限 */
   limit: number;
   used: number;
